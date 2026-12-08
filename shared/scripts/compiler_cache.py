@@ -1,4 +1,4 @@
-"""Use a content-checked compiler cache for compatible isolated CMake builds."""
+"""Use a content-checked compiler cache for compatible isolated builds."""
 
 import os
 import re
@@ -27,7 +27,10 @@ def configure(plan):
     """Keep per-snapshot outputs while giving compilations stable relative paths."""
     execution = plan.get("execution") or {}
     commands = " ".join(execution.get("build") or [])
-    if not _CMAKE.search(commands) or _OUT_OF_TREE not in commands or "COMPILER_LAUNCHER" in commands:
+    mode = (plan.get("env") or {}).get("PROFILEWEAVER_BUILD_CACHE")
+    wrapper = mode in {"launcher", "cmake"}
+    if not wrapper and (not _CMAKE.search(commands) or _OUT_OF_TREE not in commands or
+                        "COMPILER_LAUNCHER" in commands):
         return plan
     inherited = os.environ | (plan.get("env") or {}) | (execution.get("env") or {})
     if any(inherited.get(key) for key in (*_LAUNCHERS, "CCACHE_DISABLE")):
@@ -40,12 +43,17 @@ def configure(plan):
     launcher = str(Path(ccache).resolve())
     # CMake resolves the template from the current snapshot. The build directory
     # stays outside its source tree, so generated files never enter the patch.
-    plan = _relocate(plan)
+    if not wrapper:
+        plan = _relocate(plan)
+    else:
+        plan = dict(plan)
+    launchers = ({"PW_COMPILER_LAUNCHER": launcher, "CCACHE_DEPEND": "1"} if mode == "launcher" else
+                 dict.fromkeys(_LAUNCHERS, launcher))
     cache_env = {
-        "CCACHE_DIR": "{run_dir}/compiler-cache",
+        "CCACHE_DIR": "{repo}/runs/_cache/compiler-objects" if wrapper else "{run_dir}/compiler-cache",
         "CCACHE_BASEDIR": "{run_dir}",
         "CCACHE_COMPILERCHECK": "content",
-        **{name: launcher for name in _LAUNCHERS},
+        **launchers,
     }
     plan["env"] = (plan.get("env") or {}) | cache_env
     return plan

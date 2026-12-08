@@ -150,7 +150,7 @@ def build(run: Path, phase="auto", max_tokens=DEFAULT_MAX_TOKENS):
         "source": {"targets": source_refs, "variants": variant_refs, "facts": features, "signals": timeline_signals,
                    "application_reported": application,
                    "scanned_emitted_targets": scanned_targets,
-                   "policy": "read only listed slices; resolve one named dependency at a time; agent chooses edits"},
+                   "policy": "start at listed slices and follow relevant workload source dependencies"},
         "campaign": {"iterations": len(iterations), "best": best,
                      "latest": latest,
                      "winner": ((state.get("confirmed") or state.get("best") or {}).get("id") or

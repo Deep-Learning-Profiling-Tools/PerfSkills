@@ -36,7 +36,7 @@ def _verify(plan, values, env, raw, label="correctness", record=True):
             "reporting_quantum": reporting_quantum(plan["metric"], stdout, stderr, values),
             "stdout": str(raw / f"{label}.stdout.txt"), "stderr": str(raw / f"{label}.stderr.txt")}
         from application_phases import parse
-        sample["application_phases"] = parse(stdout)
+        sample["application_phases"] = parse(stdout, plan["metric"])
         if record:
             from baseline_qualification import reported_facts
             write(raw.parent.parent / "baseline-timing.json", {"sample": sample, "samples": [sample],

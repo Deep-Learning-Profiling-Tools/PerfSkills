@@ -2,11 +2,13 @@
 
 from compiler_evidence import for_target
 from experiment_support import load
+from application_phases import sample_for
+from phase_opportunity import application_phases
 from screen_outcome import describe
 from selection_objective import kernel_mode
 
 
-def complete(plan, run, state, cid, view, source_path, targets, *, timeline=None):
+def complete(plan, run, state, cid, view, source_path, targets, *, timeline=None, timed_profile=None):
     if not targets:
         from changed_sources import ensure
         targets = ensure(run, state, cid, (view.get("source") or {}).get("changes") or [])
@@ -59,10 +61,62 @@ def complete(plan, run, state, cid, view, source_path, targets, *, timeline=None
     source["inspect"] = {"candidate": cid}
     if source.get("target"):
         source["inspect"]["target"] = source["target"]
+    if alternate := next_hotspot(timed_profile or {}, targets, obs.get("target")):
+        obs["next_hotspot"] = alternate
+    if timed_profile and (meta.get("trial") or {}).get("tier") == "dataflow":
+        if shift := work_shift(run, state, meta, timed_profile, obs.get("target")):
+            obs["kernel_work_shift"] = shift
     frontier = connections(targets)
     if frontier:
         source["frontier"] = frontier
-    view["decision"] = describe(plan, state, cid)
+    decision = describe(plan, state, cid)
+    phases = [] if kernel_mode(state) else application_phases(run, plan, sample_for(run, state, cid))
+    if phases:
+        decision["phase_timing_s"] = {phase["phase"]: round(phase["seconds"], 6) for phase in phases}
+    from edit_tiers import next_trial
+    hint = next_trial(plan, run, state, cid, decision)
+    if hint:
+        if (decision.get("status") == "regression" and (meta.get("trial") or {}).get("tier") == "dataflow"
+                and (view.get("acquisition") or {}).get("action") == "compare-source-hypotheses"):
+            hint["compare"] = "changed-kernel-and-other-kernel-durations"
+        decision["next_trial"] = hint
+    view["decision"] = decision
+
+
+def next_hotspot(profile, targets, primary):
+    """Expose one other measured kernel with its source handle in the same snapshot."""
+    if (profile.get("tool") or {}).get("name") not in {"cupti-activity", "nsight-systems"}:
+        return None
+    for item in profile.get("hotspots") or []:
+        name, seconds = item.get("name"), item.get("self_time_s")
+        if (item.get("kind") != "gpu-kernel" or not name or name == primary or not seconds or
+                (item.get("pct_of_wall") or 0) < 10):
+            continue
+        source = next((t for t in targets if not t.get("dependency") and t.get("hotspot") == name), {})
+        if source.get("id"):
+            return {"name": name[:105], "kernel_sum_ms": round(1000 * seconds, 3),
+                    "source_target": source["id"]}
+    return None
+
+
+def work_shift(run, state, meta, profile, target):
+    from capture_history import captures
+    from profile_delta import kernel_work_shift
+
+    parent = meta.get("parent")
+    if not parent or not target or not (profile.get("scope") or {}).get("name"):
+        return None
+    if parent == "baseline":
+        profiles = [(load(run / "profile.baseline.json", {}), None)]
+    else:
+        identity = (state.get("candidates", {}).get(parent) or {}).get("measurement_fingerprint")
+        if not identity:
+            return None
+        profiles = captures(run, parent, identity)
+    for prior, _ in profiles:
+        if shift := kernel_work_shift(prior, profile, target):
+            return {"parent": parent, **shift}
+    return None
 
 
 def connections(targets):

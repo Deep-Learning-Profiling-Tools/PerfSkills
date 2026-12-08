@@ -139,6 +139,7 @@ def experiment(manifest: dict, run_id: str, run: Path, baseline: Path,
         "profiling": {"discovery_needs": ["gpu-hotspot"],
                       "diagnostic_needs": ["gpu-occupancy", "memory-bandwidth", "memory-latency",
                                            "instruction-stalls", "register-pressure", "gpu-roofline"],
+                      **({"phase_breakdown": profiling["phase_breakdown"]} if profiling.get("phase_breakdown") else {}),
                       "available": ["pw-nsight-systems", "pw-nsight-compute"],
                       "tool_paths": {"nsys": found["nsys"], "ncu": found["ncu"]}},
         "attribution": {"baseline_target_regex": pattern, "variant_target_regex": pattern,
@@ -171,7 +172,8 @@ def experiment(manifest: dict, run_id: str, run: Path, baseline: Path,
         plan["kernel_profile"].pop("timeout_s", None)
         if profiling.get("acquisition_budget_s") is not None:
             plan["profiling"]["acquisition_budget_s"] = profiling["acquisition_budget_s"]
-        plan["profiling"]["skill_runtime"] = {"enabled": True, "decision_policy": "budgeted-lookahead-v3"} | (profiling.get("skill_runtime") or {})
+        plan["profiling"]["skill_runtime"] = {"enabled": True, "decision_policy": "budgeted-lookahead-v3",
+                                              "edit_policy": "phase-tier-v1"} | (profiling.get("skill_runtime") or {})
         plan["profiling"]["baseline_needs"] = profiling.get("baseline_needs", ["gpu-hotspot"])
         plan["kernel_profile"]["baseline_acquisition"] = "on-demand"
         plan["profiling"]["tool_paths"].update(profiling.get("tool_paths") or {})

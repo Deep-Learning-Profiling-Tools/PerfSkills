@@ -185,7 +185,7 @@ def build(plan: dict, run: Path, state: dict, capsule: dict, row: dict, *, confi
     from inspection_summary import patch_regions
     view["source"]["changes"] = patch_regions(run, candidate_id)
     from iteration_context import complete
-    complete(plan, run, state, candidate_id, view, source_path, targets, timeline=capsule.get("timeline"))
+    complete(plan, run, state, candidate_id, view, source_path, targets, timeline=capsule.get("timeline"), timed_profile=profile if acquired else None)
     from decision_learning import active, delivery
     from evidence_presentation import enabled as lookahead, prepare, record
     presentation, receipts = None, {}

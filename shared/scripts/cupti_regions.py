@@ -18,10 +18,10 @@ def inside(intervals, windows):
             if max(a, c) < min(b, d)]
 
 
-def region(record, name, excluded=None):
-    """First complete named range, with contained exclusion ranges subtracted."""
+def named_ranges(record):
+    """Return complete observed NVTX ranges from one activity record."""
     if record.get("phase_records_truncated"):
-        return None
+        return []
     starts, ranges = {}, []
     for m in sorted(record.get("markers", []), key=lambda m: m["timestamp"]):
         key = (m.get("domain", ""), m["id"])
@@ -31,6 +31,12 @@ def region(record, name, excluded=None):
             first = starts.pop(key)
             if 0 < first["timestamp"] < m["timestamp"]:
                 ranges.append((first["name"], first["timestamp"], m["timestamp"]))
+    return ranges
+
+
+def region(record, name, excluded=None):
+    """First complete named range, with contained exclusion ranges subtracted."""
+    ranges = named_ranges(record)
     chosen = sorted((a, b) for n, a, b in ranges if n == name)
     if not chosen:
         return None

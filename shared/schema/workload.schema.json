@@ -71,7 +71,15 @@
     },
     "profiling": {"type": "object", "properties": {
       "cadence": {"enum": ["baseline-final", "every-candidate"]},
-      "roi_name": {"type": "string"}, "ncu_timeout_s": {"type": "number", "minimum": 1}
+      "roi_name": {"type": "string"}, "ncu_timeout_s": {"type": "number", "minimum": 1},
+      "phase_breakdown": {"type": "object", "properties": {
+        "ranges": {"type": "object", "additionalProperties": {
+          "type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1}
+        }},
+        "build_env": {"type": "object", "additionalProperties": {"type": "string"}},
+        "mpi_impl": {"enum": ["openmpi", "mpich"]}
+      }}
     }},
     "kernel_fingerprint_inputs": {"type": "array", "items": {"type": "string"}}
   }

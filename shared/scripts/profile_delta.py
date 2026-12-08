@@ -73,6 +73,40 @@ def target_delta(plan: dict, baseline: dict, variant: dict) -> dict | None:
             "pct": compact_number(change)}
 
 
+def kernel_work_shift(parent, candidate, name):
+    """Find opposing changes in one kernel and the rest of its measured region."""
+    def scope(profile):
+        tool = profile.get("tool") or {}
+        region = profile.get("scope") or {}
+        if region.get("policy") == "nvtx-roi" and region.get("name") and tool.get("name") in {
+            "cupti-activity", "nsight-systems"
+        }:
+            return (tool["name"], tool.get("version"), region["name"], region.get("exclusions"))
+        return None
+
+    basis = scope(candidate)
+    if basis is None or scope(parent) != basis:
+        return None
+
+    def times(profile):
+        rows = [row for row in profile.get("hotspots", []) if row.get("kind") == "gpu-kernel"]
+        if not rows or any(row.get("self_time_s") is None for row in rows):
+            return None, 0
+        return (sum(row["self_time_s"] for row in rows if row.get("name") == name)
+                if any(row.get("name") == name for row in rows) else None,
+                sum(row["self_time_s"] for row in rows))
+
+    before, before_sum = times(parent)
+    after, after_sum = times(candidate)
+    if before is None or after is None:
+        return None
+    kernel = after - before
+    others = after_sum - before_sum - kernel
+    if kernel * others < 0 and min(abs(kernel), abs(others)) >= .01 * before_sum:
+        return {"kernel_delta_ms": round(kernel * 1000, 3), "other_kernels_delta_ms": round(others * 1000, 3)}
+    return None
+
+
 def _movement(diff: dict, direction: str) -> dict | None:
     preferred = [item for item in diff.get("metric_deltas", [])
                  if item.get("metric") == "self_time_s"]

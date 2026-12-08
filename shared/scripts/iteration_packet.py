@@ -36,12 +36,14 @@ def emit_packet(run, candidate_id, view, profile, path, max_tokens, *, compact=F
     # findings/source, measurement status, provider identity, scope, and unknowns.
     removals = [("observations","counters",key) for key in
                 ("spent_s","evidence_s","metrics","reason","profile","classification_source")]
-    removals += [("acquisition", "opportunity"), ("acquisition", "cost_basis"), ("observations", "operation_totals"),
+    removals += [("decision", "next_trial"), ("acquisition", "opportunity"), ("acquisition", "cost_basis"),
+                ("observations", "operation_totals"),
                 ("observations", "operations"),
                 ("observations", "counters", "gpa_alternatives"),
                 ("observations", "counters", "roofline"), ("observations", "counters", "delta_base_pct"),
                 ("observations", "counters", "delta_parent_pct"), ("drilldown",),
-                ("observations", "counters", "comparison_scope"), ("observations", "counters", "reason")]
+                ("observations", "counters", "comparison_scope"), ("observations", "counters", "reason"),
+                ("decision", "phase_timing_s")]
     def encoded():
         return json.dumps(agent, separators=(",", ":"), ensure_ascii=False)
     for keys in removals:

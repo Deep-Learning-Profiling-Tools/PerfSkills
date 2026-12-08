@@ -28,7 +28,7 @@ def _symbols(lines: list[str], self_symbol: str | None = None) -> tuple[list[str
     """Collect a small lexical call and data-reference frontier."""
     text = code_only("\n".join(lines))
     calls = []
-    for name in re.findall(r"\b([A-Za-z_]\w*)\s*\(", text):
+    for name in re.findall(r"(?<!@)\b([A-Za-z_]\w*)\s*\(", text):
         if name not in IGNORED_CALLS and name != self_symbol and name not in calls:
             calls.append(name)
     indexed = []

@@ -29,19 +29,21 @@ labels the profiled basis and retains unprofiled application collateral. Goal co
 `objective --scope kernel --kernel REGEX`. Renames use `prepare --target-kernel REGEX`.
 Read the returned objective and baseline before choosing an edit. [Selection and inspection](references/skill-runtime.md).
 
-Read the returned brief and inline candidate evidence. Resolve one connected source dependency
-at a time, using the compact index and bounded source pages:
+Start with the returned brief and inline candidate evidence. Follow relevant callers, callees,
+data declarations, and build conditions in the baseline or candidate workload snapshot. The
+controller can page a definition or resolve a named callee without dumping the source tree:
 
 ```bash
 python3 shared/scripts/experiment.py runs/<id>/experiment-plan.json inspect --section source
 python3 shared/scripts/experiment.py runs/<id>/experiment-plan.json inspect --section source --target target-01
+python3 shared/scripts/experiment.py runs/<id>/experiment-plan.json inspect --section source --group definition --target target-01
 # --candidate ID selects that snapshot; --offset N retrieves the next page
 ```
 
 Do not dump the complete source-targets JSON or read all sibling implementations in advance.
 `existing-variant` slices are structural references, not measurements. Follow named caller,
 callee, producer, transfer and consumer edges when needed; a coherent candidate may span files.
-Reuse source content IDs with `--known ID`. Packets include changed lines and build errors.
+Use a target ID to open its anchored definition, or a symbol to find a callee. Reuse `--known ID` across snapshots.
 Benchmark inspection is compact and paginated. Use `--candidate ID --group detail` when needed.
 Literal disabled-condition observations describe source, not execution or performance. Account
 for deliberately disabled paths when interpreting later evidence; the controller never decides
@@ -64,8 +66,13 @@ neighboring outputs may explain more cost than a local instruction change. Exist
 are useful comparisons, never prescribed winners. Source reuse and dependence ordering must
 justify a proposed fusion, precomputation or representation change.
 A `PHASE` line compares related work within its measured scope. Inspect the named phase
-source first when an application timer or existing timeline answers the question. GPU-idle
-time alone leaves its cause open. Request the named host timeline capabilities when needed,
+source with `inspect --section source --group phase --target PHASE` when a native timer
+answers the question. `decision.phase_timing_s` reports current passing unprofiled timers.
+For a mixed phase, try `inspect --section evidence --group phase --target PHASE` on the
+same snapshot. If a missing split would change the edit, request `evidence ID --phase PHASE`.
+Use named ranges and their source locations to separate work inside the phase. CUDA and MPI
+overlap is diagnostic, and a missing range stays unresolved.
+GPU-idle time alone leaves its cause open. Request the named host timeline capabilities when needed,
 and use kernel counters for a separate question about execution within a hotspot.
 Before using an unfamiliar API from a prebuilt dependency, use
 `inspect --section harness --group link --candidate ID --target SYMBOL` to check its
@@ -73,6 +80,12 @@ definition in the linked libraries. The response names the build snapshot and in
 After a gain, use current timing to identify the remaining cost. After a regression, compare the
 parent and the retained leader; an improvement over a slow parent can still lose to baseline.
 A short plateau does not imply that the remaining transformations have no value.
+On `decision.next_trial`, follow that phase's call sites to its implementation or consider the
+suggested tier on the named parent. New adaptive runs can tag preparation with
+`--trial local|dataflow|algorithm[:PHASE]` to
+learn from comparable misses and measured gain per screening second. Local changes stay
+within an operation. Dataflow changes work across producers and consumers. Algorithm
+changes revise the method or representation. The hint is advisory and adds no runs.
 
 ## Spend evidence where it changes a decision
 
@@ -90,9 +103,10 @@ capture as normal profiling overhead. Declared `profiling.tool_paths` bind prefl
 New adaptive screens compare editing now with buying a missing observation first. They price
 provider wall time and compact evidence tokens against recent correct incumbent gains and edit
 costs. When the packet says `compare-source-hypotheses`, compare two plausible transformations
-using existing evidence (including a producer or consumer when relevant) before buying a replay.
-After a regression, compare a local change with a connected producer/consumer hypothesis using
-the source handles. Useful late gains can follow plateaus; keep a fixed requested iteration budget. Name the missing observable before buying another replay. Recent baseline
+using existing evidence before buying a replay. For a regressing dataflow change, check whether
+time shifted between the changed kernel and other kernels in the same region. Use source handles to
+separate the costs before choosing the next edit. Keep the requested iteration budget. Name the
+missing observable before buying another replay. Recent baseline
 counters remain useful when that baseline is unchanged; a failed candidate does not invalidate them.
 Explicit questions and changed execution identities can still justify a new capable provider.
 

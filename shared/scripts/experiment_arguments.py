@@ -21,6 +21,7 @@ def parse():
     for setup in (prepare_parser, batch_parser):
         setup.add_argument("--because", action="append", help="cite a delivered fact ID")
         setup.add_argument("--consider", action="append", help="next capability=rewrite hypothesis")
+        setup.add_argument("--trial", help="optional edit tier local|dataflow|algorithm[:measured phase]")
     usage = sub.add_parser("usage", help="record campaign-specific cumulative client token usage")
     usage.add_argument("--session-tokens", required=True, type=int)
     for setup in (prepare_parser, batch_parser):
@@ -52,6 +53,7 @@ def parse():
     evidence_parser.add_argument("--evidence", choices=["timeline", "kernel"],
                                  help="broad profile-only question; --need requests specific capabilities")
     evidence_parser.add_argument("--provider")
+    evidence_parser.add_argument("--phase", help="capture a named phase breakdown only if saved evidence is missing")
     evidence_parser.add_argument("--recipe", action="store_true",
                                  help="reuse validated typed profiler parameters; rebind and reroute on environment drift")
     confirm_parser = sub.add_parser("confirm")
@@ -66,6 +68,7 @@ def parse():
     sub.add_parser("report", help="read the complete saved ledger; no measurements or token inventory")
     inspect_parser = sub.add_parser("inspect")
     inspect_parser.add_argument("--section", required=True,
+                                type=lambda value: "hotspots" if value == "hotpots" else value,
                                 choices=["hotspots", "warnings", "benchmarks", "gates",
                                          "source", "harness", "artifacts", "routing", "ncu", "evidence", "costs", "decision", "fact"])
     inspect_parser.add_argument("--limit", type=int, default=20)

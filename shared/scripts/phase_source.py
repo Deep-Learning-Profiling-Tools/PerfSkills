@@ -1,12 +1,14 @@
 """Expose source evidence for an explicitly requested measured phase."""
 
 import re
+from itertools import islice
 from pathlib import Path
 
 from brief_facts import token_counter
 from experiment_support import REPO, load
 from phase_opportunity import current
 from phase_trace import predecessors
+from performance_models import removal_ceiling
 from source_inspect import index_path
 from source_scan import locate_call_site, matching_backend, source_files
 
@@ -19,8 +21,8 @@ def _match(paths, pattern):
                 yield path, lines, index
 
 
-def _window(path, lines, index, relation):
-    low, high = max(0, index - 20), min(len(lines), index + 13)
+def _window(path, lines, index, relation, before=20, after=13):
+    low, high = max(0, index - before), min(len(lines), index + after)
     count, _ = token_counter()
     while high - low > 1 and count("\n".join(lines[low:high])) > 850:
         if index - low > high - index - 1:
@@ -31,10 +33,15 @@ def _window(path, lines, index, relation):
             "relation": relation, "text": "\n".join(lines[low:high])}
 
 
-def inspect(run, plan, cid):
+def inspect(run, plan, cid, target=None):
     state = load(run / "experiment-state.json", {})
     cid = cid or "baseline"
     opportunity = current(run, plan, state, cid)
+    if target:
+        selected = next((row for row in opportunity.get("related_timers", []) if row["phase"] == target), None)
+        if selected is None:
+            raise ValueError("unknown measured application phase: " + target)
+        opportunity = opportunity | selected | {"amdahl_removal_ceiling": removal_ceiling(selected["share"])}
     result = {"snapshot": cid, "opportunity": opportunity}
     kind = opportunity.get("kind")
     host = opportunity.get("host_runtime") or (opportunity if kind == "repeated-operations" else None)
@@ -61,6 +68,14 @@ def inspect(run, plan, cid):
             return result
     if kind == "application-phase":
         label = re.escape(opportunity["phase"])
+        marker = opportunity.get("marker")
+        if marker:
+            pattern = re.compile(r"\b" + re.escape(marker) + r"\s*\([^;\n]*\b" + label + r"\b")
+            files = matching_backend(list(source_files([workspace])), {"tool": {"name": "nsight-systems"}})
+            sites = [_window(*match, "application-timer-marker", before=4, after=34)
+                     for match in islice(_match(files, pattern), 2)]
+            return result | ({"source": sites[0], "additional_sites": sites[1:]} if sites else
+                             {"source_status": "marker-unresolved"})
         pattern = re.compile(r'"' + label + r'(?::)?(?:\\n)?"')
         relation = "application-timer-label"
         paths = source_files([workspace])
