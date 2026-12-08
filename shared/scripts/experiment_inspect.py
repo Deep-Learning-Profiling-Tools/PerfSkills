@@ -20,9 +20,7 @@ def inspect(run: Path, section: str, limit: int, candidate: str | None = None,
         from inspect_cost import summarize
         return summarize(run)
     if section == "evidence":
-        if not candidate:
-            raise ValueError("evidence inspection requires --candidate")
-        return evidence(run, candidate, group, limit)
+        return evidence(run, candidate or "baseline", group, limit)
     if section == "harness" and candidate in {None, "baseline"}:
         plan = load(run / "experiment-plan.json", {})
         if (plan.get("sampling") or {}).get("measurement_policy") == "single-or-two-v3":

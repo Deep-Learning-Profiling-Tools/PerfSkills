@@ -2,25 +2,30 @@
 
 import re
 
-from application_phases import from_sample
+from application_phases import from_sample, sample_for
 from evidence_scope import requires_roi, roi_scope
 from experiment_support import load
 from performance_models import removal_ceiling
 from timeline_summary import kernel_families
 
 
-def _application_phase(run, plan, sample):
+def application_phases(run, plan, sample):
     metric = plan.get("metric") or {}
     wall = sample.get("wall_s") or 0
     if not wall or (metric.get("source") != "wall" and metric.get("scope") not in {"whole-process", "end-to-end"}):
+        return []
+    return [row | {"share": row["seconds"] / wall}
+            for row in from_sample(run, sample, metric) if 0 < row["seconds"] <= wall][:3]
+
+
+def _application_phase(run, plan, sample):
+    related = application_phases(run, plan, sample)
+    if not related or (related[0]["share"] < .25 and not related[0].get("marker")):
         return None
-    leading = next((row for row in from_sample(run, sample) if wall / 4 <= row["seconds"] <= wall), None)
-    if leading:
-        share = leading["seconds"] / wall
-        return leading | {"kind": "application-phase", "basis": "unprofiled-process",
-                          "share": share, "amdahl_removal_ceiling": removal_ceiling(share),
-                          "action": "inspect-phase-source"}
-    return None
+    leading = related[0]
+    return leading | {"kind": "application-phase", "basis": "unprofiled-process",
+                      "amdahl_removal_ceiling": removal_ceiling(leading["share"]),
+                      "related_timers": related, "action": "inspect-phase-source"}
 
 
 def _runtime_work(details, wall):
@@ -86,9 +91,7 @@ def current(run, plan, state, snapshot="baseline"):
 
     baseline = snapshot == "baseline"
     meta = (state.get("candidates") or {}).get(snapshot) or {}
-    samples = ((meta.get("result") or {}).get("samples") or {}).get("candidate") or [{}]
-    sample = (load(run / "baseline-timing.json", {}).get("sample") or {}) if baseline else samples[0]
-    application = _application_phase(run, plan, sample)
+    application = _application_phase(run, plan, sample_for(run, state, snapshot))
     if application:
         return application | {"snapshot": snapshot}
     capsule = (state.get("baseline_evidence") if baseline else meta.get("profile")) or {}
@@ -136,6 +139,10 @@ def compact(opportunity):
         detail = f"{item['phase']} {item['seconds']:.4g}s unprofiled ({item['share']:.0%} of process)."
         if item["amdahl_removal_ceiling"]:
             detail += f" Removal ceiling {item['amdahl_removal_ceiling']:.2f}x."
+        others = item.get("related_timers", [])[1:]
+        if others:
+            detail += " Also " + ", ".join(f"{row['phase']} {row['seconds']:.4g}s" for row in others) + "."
+            command += " --target PHASE"
     elif kind == "repeated-operations":
         api = item["apis"][0]
         detail = f"{api['name']} {api['calls']:,} calls, {item['seconds']:.3g}s GPU-idle overlap."

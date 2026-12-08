@@ -64,7 +64,8 @@ def main() -> int:
         elif args.command == "prepare":
             result = prepare(plan, run, variables, args)
         elif args.command == "prepare-batch":
-            result = prepare_batch(plan, run, variables, args.candidate, because=args.because, consider=args.consider, target_kernel=args.target_kernel)
+            result = prepare_batch(plan, run, variables, args.candidate, because=args.because,
+                                   consider=args.consider, target_kernel=args.target_kernel, trial=args.trial)
         elif args.command == "evaluate":
             state, baseline = ensure_initialized(plan, run, variables)
             if (args.evidence != "auto" or args.need or args.provider) and not enabled(plan):
@@ -76,6 +77,11 @@ def main() -> int:
             result = run_campaign(plan, args.plan.resolve(), run, state, baseline, args.ids,
                                   "screen", diagnose_ids=args.ncu, evidence=args.evidence, needs=args.need or None,
                                   provider=args.provider)
+        elif args.command == "evidence" and args.phase:
+            if args.need or args.provider or args.evidence or args.recipe:
+                raise ValueError("--phase is a standalone evidence question")
+            from phase_capture import capture
+            result = capture(plan, run, args.id, args.phase)
         elif args.command == "evidence":
             from evidence_acquisition import acquire
             if args.recipe:
@@ -121,10 +127,19 @@ def main() -> int:
                 result = inspect_decision(run, args.section, args.candidate, args.target)
             elif args.section == "source" and args.group == "phase":
                 from phase_source import inspect as inspect_phase
-                result = inspect_phase(run, plan, args.candidate)
+                result = inspect_phase(run, plan, args.candidate, args.target)
+            elif args.section == "source" and args.group == "definition":
+                from source_definition import inspect as inspect_definition
+                result = inspect_definition(run, plan, args.candidate, args.target, args.offset, args.known)
+            elif args.section == "evidence" and args.group == "phase":
+                from phase_breakdown import inspect as inspect_breakdown
+                result = inspect_breakdown(run, plan, args.candidate, args.target)
             elif args.section == "harness" and args.group == "link":
                 from link_inspect import inspect as inspect_link
                 result = inspect_link(run, plan, args.candidate, args.target, args.limit)
+            elif args.section == "harness" and args.group == "build-fanout":
+                from build_fanout import inspect as inspect_fanout
+                result = inspect_fanout(plan, run, variables, args.target, args.candidate, args.limit)
             elif args.section == "source":
                 from source_inspect import inspect as source_inspect
                 result = source_inspect(run, args.candidate, args.target, args.offset, args.limit, args.known)

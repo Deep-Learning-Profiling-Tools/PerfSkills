@@ -10,13 +10,11 @@ from __future__ import annotations
 from cupti_pc_probe import CAPABILITIES, _stage, probe
 
 from collections import Counter, defaultdict
-import hashlib
-import json
+import math
 import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import time
 import uuid
@@ -25,7 +23,22 @@ from campaign_io import check_oracle, extract
 from experiment_support import REPO, display, expand, expanded_env, load, resolve, sha256, write
 from validate import errors_for
 from acquisition_limits import bounded, remaining
-from bounded_process import run as run_process
+
+BUFFER_OVERFLOW = "cupti-pc-hardware-buffer-overflow"
+
+
+def sampling_period(run, candidate):
+    """Use whole-process activity because PC collection includes work outside the ROI."""
+    for snapshot in dict.fromkeys((candidate, "baseline")):
+        records = [load(path, {}) for path in (run / "raw/cupti" / snapshot).glob("activity.*.json")]
+        if not records or any(row.get("errors") or row.get("dropped") for row in records):
+            continue
+        total_ns = sum(row.get("kernel_total_ns") or 0 for row in records)
+        if total_ns > 0:
+            # Double the collection interval as the accumulated GPU work doubles.
+            # The 250 ms reference is a sizing heuristic for the 64 MiB buffer.
+            return min(31, 12 + max(0, math.ceil(math.log2(total_ns / 250_000_000)))), snapshot
+    return None, None  # Let CUPTI choose a device-specific default.
 
 
 def reduce_records(paths, target_regex=None):
@@ -95,12 +108,15 @@ def capture(plan: dict, run: Path, candidate_id: str, workspace: Path, acquisiti
     prefix = str(raw / "pcsampling.dat")
     if any(c.isspace() for c in prefix):
         return {"id": candidate_id, "status": "blocked", "reason": "sdk-output-path-contains-whitespace"}
-    env.update({"CUDA_INJECTION64_PATH": capability["collector"],
-                "INJECTION_PARAM": "--sampling-period 12 --hw-buf-size 67108864 --file-name " + prefix})
+    period, period_basis = sampling_period(run, candidate_id)
+    options = f"--hw-buf-size 67108864 --file-name {prefix}"
+    if period is not None:
+        options += f" --sampling-period {period}"
+    env.update({"CUDA_INJECTION64_PATH": capability["collector"], "INJECTION_PARAM": options})
     command = [expand(x, values) for x in execution["command"]]
     cwd = resolve(execution.get("cwd", "{workspace}"), values)
     # Fingerprint the resolved executable when possible, including an MPI command.
-    from native_profiler import executable
+    from native_launcher import executable
     try:
         binary = executable(plan, workspace, values)
     except (ValueError, OSError):
@@ -112,7 +128,8 @@ def capture(plan: dict, run: Path, candidate_id: str, workspace: Path, acquisiti
     stages.append(_stage(command, cwd, env, raw, "capture", execution.get("timeout_s", 300)))
     stdout, stderr = Path(stages[0]["stdout"]).read_text(errors="replace"), Path(stages[0]["stderr"]).read_text(errors="replace")
     oracle = check_oracle(plan.get("oracle"), stages[0]["returncode"], stdout, stderr, cwd, env, values, raw / "oracle")
-    files = sorted(raw.glob("pcsampling.dat.*")); records = []
+    overflow = stages[0]["returncode"] != 0 and "hardware buffer is full" in (stdout + stderr).lower()
+    files = [] if overflow else sorted(raw.glob("pcsampling.dat.*")); records = []
     for n, path in enumerate(files):
         stage = _stage([capability["decoder"], "--file-name", str(path), "--disable-source-correlation"],
                        raw, env, raw, f"decode-{n}", 60)
@@ -123,10 +140,12 @@ def capture(plan: dict, run: Path, candidate_id: str, workspace: Path, acquisiti
              and evidence["dropped_samples"] == 0 and all(x["returncode"] == 0 for x in stages)
              and binary_hash == sha256(binary))
     status = "complete" if valid else "inconclusive"
-    metadata = {"status": status, "provider": "pw-cupti", "mode": "pc-sampling", "oracle": oracle,
+    reason = BUFFER_OVERFLOW if overflow else None if valid else "capture-or-oracle-or-sample-quality-failed"
+    metadata = {"status": status, "reason": reason, "provider": "pw-cupti", "mode": "pc-sampling", "oracle": oracle,
                 "stages": stages, "elapsed_s": time.perf_counter() - started, "probe": capability["artifact"],
                 "binary": str(binary), "binary_sha256": binary_hash,
                 "target_regex": acquisition.get("target_regex"), "target_scope": acquisition.get("target_scope"),
+                "sampling_period_exponent": period, "sampling_period_activity_snapshot": period_basis,
                 "collection_scope": "whole-process-PC-samples", "ranking_role": "diagnostic-only"}
     write(raw / "capture.json", metadata); write(raw / "evidence.json", evidence)
     hotspots = [{"rank": n, "name": name, "kind": "gpu-kernel", "self_time_s": None,
@@ -154,7 +173,8 @@ def capture(plan: dict, run: Path, candidate_id: str, workspace: Path, acquisiti
         metric = extract(plan["metric"], stdout, stderr, stages[0]["elapsed_s"], values)
     except (KeyError, ValueError, OSError):
         metric = None
-    return {"id": candidate_id, "status": status, "reason": None if valid else "capture-or-oracle-or-sample-quality-failed",
+    return {"id": candidate_id, "status": status, "reason": reason,
+            "failed_collection_mode": "pc-sampling" if overflow else None,
             "surface": "pw-cupti-pc", "profile_artifact": str(output), "artifact": display(raw / "capture.json"),
             "spent_s": metadata["elapsed_s"], "correct": correct, "target": hotspots[0] if hotspots else None,
             "scope": profile["scope"], "provider_evidence": provider,

@@ -10,7 +10,10 @@ import json
 import re
 from pathlib import Path
 
-SOURCE_SUFFIXES = {".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".h", ".hh", ".hpp", ".hxx", ".f", ".f90", ".f95"}
+SOURCE_SUFFIXES = {
+    ".c", ".cc", ".cpp", ".cxx", ".cu", ".cuh", ".h", ".hh", ".hpp", ".hxx",
+    ".f", ".f90", ".f95", ".okl",
+}
 IGNORED_PARTS = {".git", "build", "cmake-build-debug", "cmake-build-release", "external", "raw", "__pycache__"}
 
 
@@ -43,14 +46,16 @@ def source_files(roots):
 
 
 def matching_backend(files, profile):
-    """For CUDA evidence, prefer CUDA files over equivalent HIP/SYCL siblings."""
-    tool = (profile.get("tool") or {}).get("name")
-    if tool not in {"cupti-activity", "nsight-systems", "nsight-compute"}:
+    """Keep CUDA source and common code when parallel backends share a tree."""
+    tool = ((profile.get("tool") or {}).get("name") or "").lower().replace(" ", "-")
+    tool = tool.removeprefix("nvidia-")
+    if tool not in {"cupti-activity", "cupti-pc-sampling", "nsight-systems", "nsight-compute"}:
         return files
-    known = set(files)
-    return [path for path in files if not any(
-        Path(*path.parts[:index], "cuda", *path.parts[index+1:]) in known
-        for index, part in enumerate(path.parts[:-1]) if part.lower() in {"hip", "sycl"})]
+    cuda_parents = {Path(*path.parts[:i]) for path in files
+                  for i, part in enumerate(path.parts[:-1]) if part.lower() == "cuda"}
+    parallel_roots = {parent / backend for parent in cuda_parents
+                      for backend in ("hip", "sycl", "dpcpp", "metal", "opencl")}
+    return [path for path in files if parallel_roots.isdisjoint(path.parents)]
 
 
 def match_score(line, symbol):
@@ -62,6 +67,8 @@ def match_score(line, symbol):
     if re.search(rf"\b{re.escape(symbol)}\s*\(", line):
         score += 2
     if any(word in line for word in ("__global__", "__device__", "void ", "int ", "double ", "float ", "auto ")):
+        score += 2
+    if "@kernel " in line:
         score += 2
     if line.lstrip().startswith(("//", "/*", "*")):
         score -= 2

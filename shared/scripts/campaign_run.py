@@ -40,7 +40,7 @@ def run_command(item, label, sample_index, plan, run_dir, variables):
     oracle_s = time.perf_counter() - oracle_started
     from application_phases import parse
     return {"metric": metric, "wall_s": wall_s, "oracle": oracle,
-            "oracle_s": oracle_s, "application_phases": parse(stdout) if oracle["passed"] else [],
+            "oracle_s": oracle_s, "application_phases": parse(stdout, plan["metric"]) if oracle["passed"] else [],
             "reporting_quantum": reporting_quantum(plan["metric"], stdout, stderr, item_vars),
             "stdout": str(stem.with_suffix(".stdout.txt")),
             "stderr": str(stem.with_suffix(".stderr.txt"))}

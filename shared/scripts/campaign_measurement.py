@@ -101,6 +101,8 @@ def measure_candidates(plan: dict, plan_path: Path, run: Path, state: dict,
                 meta.pop("profile", None)
             meta["measurement_fingerprint"] = result.get("fingerprint_after")
         state["candidates"][candidate_id]["result"] = row
+        if phase == "screen" and state["candidates"][candidate_id].get("trial") and not campaign_cached:
+            row["screen_cost_s"] = campaign_spent
         from change_manifest import build as record_changes
         record_changes(plan, run, state, candidate_id)
         state["candidates"][candidate_id]["status"] = (

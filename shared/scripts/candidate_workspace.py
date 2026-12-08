@@ -44,12 +44,15 @@ def prepare(plan: dict, run: Path, variables: dict[str, str], args) -> dict:
                 "status": "prepared"}
     from rewrite_evidence import proposal
     metadata.update(proposal(plan, run, state, parent_id, args))
+    from edit_tiers import trial_metadata
+    metadata.update(trial_metadata(plan, run, state, parent_id, getattr(args, "trial", None)))
     from selection_objective import candidate_selector
     metadata.update(candidate_selector(state, parent_id, getattr(args, "target_kernel", None)))
     if workspace.exists():
         prior = state["candidates"].get(args.id)
         if prior and all(prior.get(key) == metadata.get(key)
-                         for key in ["parent", "mechanism", "description", "workspace", "hypothesis", "kernel_selector"]):
+                         for key in ("parent", "mechanism", "description", "workspace",
+                                     "hypothesis", "kernel_selector", "trial")):
             return {"status": "cached", "candidate": args.id, "workspace": display(workspace)}
         raise ValueError(f"candidate workspace already exists: {workspace}")
     parent = baseline if parent_id == "baseline" else Path(state["candidates"][parent_id]["workspace"])
@@ -64,33 +67,20 @@ def prepare(plan: dict, run: Path, variables: dict[str, str], args) -> dict:
             "workspace": display(workspace)}
 
 
-def prepare_batch(plan: dict, run: Path, variables: dict[str, str], specs: list[str], *, because=None, consider=None, target_kernel=None) -> dict:
-    # A screen is deliberately one candidate.  Sibling candidates used to be
-    # evaluated in one batch and then only the batch winner was promoted; any
-    # useful mechanism in the other siblings was therefore lost instead of
-    # becoming the parent of the next measured edit.  Keeping the old command
-    # name preserves the one public entry point while making the state machine
-    # sequential and feedback-driven.
+def prepare_batch(plan: dict, run: Path, variables: dict[str, str], specs: list[str], *,
+                  because=None, consider=None, target_kernel=None, trial=None) -> dict:
     if len(specs) != 1:
         raise ValueError("prepare-batch requires exactly one --candidate; evaluate it before preparing the next")
-    parsed = []
-    for spec in specs:
-        fields = spec.split(":", 3)
-        if len(fields) not in {3, 4}:
-            raise ValueError("candidate spec is ID:PARENT:MECHANISM[:DESCRIPTION]")
-        candidate_id, parent, mechanism = fields[:3]
-        description = fields[3] if len(fields) == 4 else mechanism
-        parsed.append((candidate_id, parent, mechanism, description))
-    state, _ = ensure_initialized(plan, run, variables)
-    seed_frontier(state, run)
-    # The brief contains no generated optimization hints. Never reject a candidate based on
-    # an internal classification or because it combines linked source edits.
-    rows = []
-    for candidate_id, parent, mechanism, description in parsed:
-        rows.append(prepare(plan, run, variables, SimpleNamespace(
-            id=candidate_id, parent=parent, mechanism=mechanism, description=description, because=because, consider=consider, target_kernel=target_kernel)))
+    fields = specs[0].split(":", 3)
+    if len(fields) < 3:
+        raise ValueError("candidate spec is ID:PARENT:MECHANISM[:DESCRIPTION]")
+    candidate_id, parent, mechanism = fields[:3]
+    description = fields[3] if len(fields) == 4 else mechanism
+    row = prepare(plan, run, variables, SimpleNamespace(
+        id=candidate_id, parent=parent, mechanism=mechanism, description=description,
+        because=because, consider=consider, target_kernel=target_kernel, trial=trial))
     return {"status": "prepared", "root": display(run / "candidates"),
-            "candidates": [row["candidate"] for row in rows]}
+            "candidates": [row["candidate"]]}
 
 
 def item(plan: dict, workspace: Path, candidate_id: str, patch: Path | None,
@@ -184,12 +174,15 @@ def campaign_plan(plan: dict, run: Path, baseline: Path, state: dict,
 
 
 def compact_candidate(row: dict) -> dict:
+    from application_phases import compact_sample
+
     def keep(value):
         return {key: value[key] for key in ["median", "mad", "min", "max"] if key in value}
 
     return {"id": row["id"], "description": row.get("description"),
             **{k: row[k] for k in ("runs", "benchmark_executions", "profiled_executions", "measurement_role", "baseline_reused", "confidence") if k in row},
             "mechanism": row.get("mechanism"),
+            **({"phase_sample": sample} if (sample := compact_sample(row)) else {}),
             "correctness": row["correctness"],
             "pairs": row["pairs"], "stop": row["stop"],
             **({"ranking": row["ranking"]} if row.get("ranking") else {}),

@@ -177,10 +177,12 @@ def initialized_response(plan: dict, state: dict, run_id: str, run_dir: Path) ->
                                  "direction": metric.get("direction"), "baseline": sample.get("metric")}}
     return {"status": "initialized", "run_id": run_id, **ranking,
             **event_baseline(plan, run_dir, baseline_packet(run_dir, state)),
+            **({"build_guidance": plan["question"]} if plan.get("question")
+               and (plan.get("env") or {}).get("HPCPERF_KRIPKE_CMAKE_CACHE") else {}),
             "controller": display(run_dir / "experiment-plan.json"),
             "profile": display(run_dir / "agent-brief.txt"),
             "source": display(run_dir / "source-targets.json"),
             "read_only": [display(run_dir / "agent-brief.txt"),
-                          display(run_dir / "source-slices")],
+                          display(run_dir / "baseline-source")],
             "edit_only": display(run_dir / "candidates/<id>/source"),
             "kernel": (((state.get("kernel_profiles") or {}).get("baseline") or state.get("baseline_activity") or {}).get("kernel"))}

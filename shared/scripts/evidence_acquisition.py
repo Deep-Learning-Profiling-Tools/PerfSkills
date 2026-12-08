@@ -80,7 +80,7 @@ def _acquire(plan, run, state, baseline, candidate="current", needs=None, provid
     row = (meta or {}).get("result") or {"id": "baseline", "workspace": str(workspace),
                                        "pairs": 0, "correctness": {"passed": True}}
     from decision_learning import active
-    from capture_history import preserve, fingerprint, reuse
+    from capture_history import preserve, fingerprint, reuse, record_collection_failure
     from skill_binding import binding
     key = binding(plan)["key"] if active(plan) else None
     identity = fingerprint(run, entry) if key and meta else state.get("contract_sha256")
@@ -130,6 +130,7 @@ def _acquire(plan, run, state, baseline, candidate="current", needs=None, provid
         capsule = run_iteration_profile(plan, run, candidate, row, parent,
             (state.get("kernel_profiles") or {}).get("baseline"), None, acquisition=decision)
     capsule.update({"acquisition": decision, "static": resources, "spent_s": time.perf_counter() - started})
+    record_collection_failure(state, candidate, capsule)
     if capsule.get("status") == "complete":
         if key:
             capsule["capture_binding"] = key

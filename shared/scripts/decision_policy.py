@@ -3,7 +3,7 @@
 import time
 
 from capture_reuse import remaining_time
-from capture_history import known_capabilities
+from capture_history import collection_failure, known_capabilities
 from acquisition_value import edit_context, forecast, score
 from diagnostic_context import refined, misses, opportunity
 from decision_learning import memory_path, objective
@@ -136,6 +136,10 @@ def choose(plan, run, state, row, decision, campaign_s, router):
         if not menu.get("candidates"):
             options.append({"needs": needs, "disposition": "unavailable", "unavailable": menu.get("unavailable")})
         for candidate in menu.get("candidates", []):
+            if failure := collection_failure(state, target, candidate["tool"]):
+                options.append({"provider": candidate["skill"], "needs": needs,
+                                "disposition": "collection-failed-on-snapshot", "reason": failure})
+                continue
             key = recipe_key(candidate, needs, nature)
             record = recipes.get(key) or {}
             history = experience.get(digest([key, objective(plan)])) or {}

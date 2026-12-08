@@ -112,12 +112,10 @@ def render(run, phase, action, request, fingerprint, totals, top, shape, source_
 
     for level in range(6):
         targets = _compact_refs(source_refs, 4 if level <= 1 else 2 if level == 2 else 0)
-        read_line = (f"READ ONLY: {targets}; dependency chain only."
-                     if ncu else f"READ: {targets}; only these slices.")
+        read_line = f"SOURCE: {targets}; follow relevant workload dependencies."
         variants = _compact_refs(variant_refs or [], 1)
         if level >= 3:
-            read_line = ("READ ONLY: source-targets.json/source-slices; dependency chain only."
-                         if ncu else "READ: see source-targets.json and source-slices/; only those slices.")
+            read_line = "SOURCE: use source slices as entry points to relevant workload code."
         if variant_refs and not ncu:
             read_line = read_line.rstrip(".") + f"; variants={variants}."
         if current:

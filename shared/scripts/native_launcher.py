@@ -4,23 +4,38 @@ import os
 from pathlib import Path
 from experiment_support import expand, resolve
 
+_LAUNCHERS = {"mpirun", "mpiexec", "orterun", "srun", "jsrun", "aprun", "env"}
+
 
 def executable(plan: dict, workspace: Path, variables: dict, configured=None) -> Path | None:
     execution = plan["execution"]
-    names = ([configured] if configured else []) + list(
-        (plan.get("kernel_profile") or {}).get("fingerprint_inputs") or []) + execution["command"]
     cwd = resolve(execution.get("cwd", "{workspace}"), variables)
-    for raw in names:
+    def path_for(raw):
         path = Path(expand(raw, variables))
-        path = path if path.is_absolute() else cwd / path
-        if not path.is_file() or not os.access(path, os.X_OK):
-            continue
-        if not configured and not path.resolve().is_relative_to(workspace.resolve()):
-            continue
+        return path if path.is_absolute() else cwd / path
+
+    def is_application(path):
+        if (path.name in _LAUNCHERS or path.resolve().name in _LAUNCHERS
+                or not path.is_file() or not os.access(path, os.X_OK)):
+            return False
         with path.open("rb") as stream:
-            if stream.read(4) == b"\x7fELF":
-                return path
-    return None
+            return stream.read(4) == b"\x7fELF"
+
+    command = [path_for(token) for token in execution["command"]]
+    if configured:
+        path = path_for(configured)
+        return path if is_application(path) else None
+    arguments = {path.resolve() for path in command}
+    for raw in (plan.get("kernel_profile") or {}).get("fingerprint_inputs") or []:
+        path = path_for(raw)
+        if path.resolve() in arguments and is_application(path):
+            return path
+    roots = [workspace.resolve(), cwd.resolve()]
+    if variables.get("run_dir"):
+        roots.append(Path(variables["run_dir"]).resolve())
+    applications = {path.resolve(): path for path in command
+                    if any(path.resolve().is_relative_to(root) for root in roots) and is_application(path)}
+    return next(iter(applications.values())) if len(applications) == 1 else None
 
 
 def instrument(command: list[str], binary: Path, prefix: list[str], cwd: Path) -> list[str]:

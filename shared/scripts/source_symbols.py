@@ -9,6 +9,7 @@ import re
 LIBRARY_MARKERS = ("cub::", "cuda::", "std::", "CUDA memcpy", "CUDA memset")
 _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 _CALL = re.compile(r"(?<![\w:])([A-Za-z_]\w*)\s*\(")
+_OCCA_ENTRY = re.compile(r"^_occa_([A-Za-z_]\w*)_[0-9]+$")
 _NON_SYMBOLS = {"lambda", "instance", "operator"}
 
 
@@ -43,7 +44,7 @@ def _template_body(name: str) -> str:
 
 
 def symbol_candidates(name: str) -> list[str]:
-    """Return inner functors before their generic launch wrapper.
+    """Return authored symbols before their generated launch names.
 
     Nsight often reports ``wrapper<functor(args...)>(...)``.  Searching the
     functor first keeps source attribution on the implementation rather than
@@ -53,6 +54,9 @@ def symbol_candidates(name: str) -> list[str]:
     outer = _head(name)
     if outer is None:
         return []
+    occa = _OCCA_ENTRY.fullmatch(outer)
+    if occa:
+        return [occa[1], outer]
     nested = [item for item in _CALL.findall(_template_body(name))
               if item not in _NON_SYMBOLS and _IDENTIFIER.match(item)]
     result = []

@@ -9,7 +9,7 @@ from acquisition_cost import event as cost_event
 from brief_facts import classify_iteration, source_features
 from compiler_evidence import for_target
 from decision_learning import active as decision_enabled
-from capture_history import preserve
+from capture_history import preserve, record_collection_failure
 from evidence_router import fresh_calibration
 from evidence_scope import primary_target, requires_roi, roi_scope
 from experiment_support import load, write
@@ -103,8 +103,10 @@ def profile_candidates(plan, run, state, baseline, ids, phase, session, evidence
                     reference = acquire(plan, run, state, baseline, incumbent, acquisition=acquisition, record_cost=False)
                     reference_profiles.append(reference)
                     from iteration_packet import reference_observations
-                    capsule = {"id": candidate_id, "status": "deferred", "reason": "incumbent-evidence-acquired",
+                    capsule = {"id": candidate_id, "status": "deferred",
+                               "reason": "incumbent-evidence-acquired" if reference["status"] == "complete" else "incumbent-evidence-unresolved",
                                "reference_evidence": {"id": incumbent, "status": reference["status"],
+                                   "reason": reference.get("reason"),
                                    "provider": (reference.get("acquisition") or {}).get("provider"),
                                    "detail": str(run / "candidates" / incumbent / "evidence.json")}}
                     if decision_enabled(plan):
@@ -128,6 +130,7 @@ def profile_candidates(plan, run, state, baseline, ids, phase, session, evidence
             write(failure, capsule | {"exception": type(exc).__name__, "error": str(exc),
                                      "acquisition": acquisition})
         capsule["spent_s"] = time.perf_counter() - profile_started
+        record_collection_failure(state, candidate_id, capsule)
         if capsule.get("fallback_attempts"):
             acquisition = capsule["acquisition"]
         cost_event(run, "profile", capsule["spent_s"], candidate=candidate_id,

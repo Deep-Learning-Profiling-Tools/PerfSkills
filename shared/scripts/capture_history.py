@@ -135,3 +135,23 @@ def known_capabilities(run, state, snapshot):
     return known
 
 
+def _identity(state, snapshot):
+    if snapshot == "baseline":
+        return state.get("contract_sha256")
+    return (state.get("candidates", {}).get(snapshot) or {}).get("measurement_fingerprint")
+
+
+def record_collection_failure(state, snapshot, capsule):
+    """Keep a collector failure tied to the measured snapshot and mode."""
+    if (mode := capsule.get("failed_collection_mode")) and (identity := _identity(state, snapshot)):
+        state.setdefault("collection_failures", {})[snapshot] = {
+            "fingerprint": identity, "tool": mode, "reason": capsule["reason"]}
+
+
+def collection_failure(state, snapshot, tool):
+    failure = (state.get("collection_failures") or {}).get(snapshot) or {}
+    if failure.get("tool") == tool and failure.get("fingerprint") == _identity(state, snapshot):
+        return failure["reason"]
+    return None
+
+

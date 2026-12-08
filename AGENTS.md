@@ -99,10 +99,11 @@ for instruction evidence. Recent mechanism captures are reused across a short pl
 2. Invoke only `shared/scripts/experiment.py`; `start` routes profilers, runs cached preflight,
    builds and validates the baseline, chooses capable baseline evidence, and records the decision. New adaptive baselines can use CUPTI NVTX activity and defer counters. Never infer
    a mechanism a selected profiler cannot observe; unknown values remain `null`.
-3. Read only compact profile briefs, per-iteration delta capsules, and their named source slices.
-   Edit only returned candidate source workspaces. Never read framework Python, schemas, plans,
-   state, README files, child `pw-*` skill files, raw traces, full logs, or unrelated benchmark
-   source.
+3. Start with compact profile briefs, per-iteration delta capsules, and their named source slices.
+   Read relevant workload source and build files in the baseline or returned candidate snapshot
+   when following a measured hotspot, its callers, callees, or data dependencies. Edit only
+   returned candidate source workspaces. Never read framework Python, schemas, plans, state,
+   framework README files, child `pw-*` skill files, raw traces, full logs, or unrelated workloads.
    If the brief names `existing-variant` source slices, read those bounded sibling implementations
    (which may be in another declared source file) as structural references; they are not measurements
    and do not justify skipping correctness or paired timing gates. Use the compact dependency frontier
