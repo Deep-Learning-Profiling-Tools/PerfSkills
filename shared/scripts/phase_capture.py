@@ -54,6 +54,12 @@ def capture(plan, run, cid, phase):
     saved = inspect(run, plan, cid, phase)
     if saved["status"] == "complete" and (not mpi or any(row["mpi"] is not None for row in saved["ranges"])):
         return saved | {"new_benchmark_runs": 0, "new_profiler_runs": 0}
+    ranges = config.get("ranges") or {}
+    native_timers = (plan.get("metric") or {}).get("phase_timers") or {}
+    if saved["status"] == "unavailable" and phase in native_timers and phase not in ranges:
+        return saved | {"reason": "native-timer-needs-nvtx-range-mapping",
+                        "configured_phases": sorted(ranges),
+                        "new_benchmark_runs": 0, "new_profiler_runs": 0}
     nsys = (plan.get("profiling", {}).get("tool_paths") or {}).get("nsys")
     if not nsys:
         raise ValueError("Nsight Systems is required for a new phase trace")

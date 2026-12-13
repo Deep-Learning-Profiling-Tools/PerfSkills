@@ -67,6 +67,13 @@ def measure_candidates(plan: dict, plan_path: Path, run: Path, state: dict,
                cache_hit=campaign_cached, returncode=proc.returncode,
                components=result.get("cost") if not campaign_cached else None)
     if proc.returncode or result.get("status") != "complete":
+        if phase == "screen" and (rejected := result.get("rejected_screen")):
+            from screen_rejection import ScreenRejected, cached_jit, failure_response
+            error = ScreenRejected(batch / "campaign-result.json", rejected,
+                                   (state.get("best") or {}).get("id", "baseline"),
+                                   cached_jit(plan, run, state, ids[0]))
+            write(run / "candidates" / ids[0] / "last-screen-failure.json", failure_response(error))
+            raise error
         error = (raw / f"{name}.stderr.txt").read_text().strip()
         if not error:
             error = proc.stdout.strip()[-1500:]
@@ -113,10 +120,11 @@ def measure_candidates(plan: dict, plan_path: Path, run: Path, state: dict,
     if event_timing(plan):
         retain(plan, load(batch / "primary-activity.json", {}))
     publish_capture(plan,run,state,batch,ids,result.get("fingerprint_after"))
-    save_state(run, state)
     if limited(plan) and phase == "screen":
         from measured_checkpoint import pending
-        pending(plan, run, state, batch, ids, incumbent_before, by_id)
+        pending(plan, run, state, batch, ids, incumbent_before)
+    else:
+        save_state(run, state)
     return {"batch": batch, "name": name, "result": result, "by_id": by_id, "accepted": accepted,
             "campaign_spent": campaign_spent, "campaign_cached": campaign_cached,
             "generated_path": generated_path, "incumbent_before": incumbent_before, "force_ncu": force_ncu}

@@ -14,9 +14,13 @@ GROUPS = {"launch", "occupancy", "scheduler", "stalls", "instructions", "control
 
 
 def inspect(run: Path, section: str, limit: int, candidate: str | None = None,
-            group: str | None = None, offset: int = 0) -> dict:
+            group: str | None = None, offset: int = 0, target=None) -> dict:
     limit = min(50, max(1, limit))
     if section == "costs":
+        if group == "matrix":
+            from action_matrix import inspect as matrix
+            return matrix(load(run / "experiment-plan.json", {}), run,
+                          load(run / "experiment-state.json", {}), candidate, target)
         from inspect_cost import summarize
         return summarize(run)
     if section == "evidence":
@@ -24,6 +28,10 @@ def inspect(run: Path, section: str, limit: int, candidate: str | None = None,
     if section == "harness" and candidate in {None, "baseline"}:
         plan = load(run / "experiment-plan.json", {})
         if (plan.get("sampling") or {}).get("measurement_policy") == "single-or-two-v3":
+            from edit_leverage import enabled as leverage
+            if group == "summary" or (group is None and leverage(plan)):
+                from inspection_summary import harness
+                return harness(run, plan)
             execution = plan.get("execution") or {}
             from selection_objective import summary
             return {"snapshot": "baseline", "selection_objective": summary(load(run / "experiment-state.json", {})),
@@ -76,6 +84,12 @@ def inspect(run: Path, section: str, limit: int, candidate: str | None = None,
                     "correctness": result.get("correctness"), "improvement": result.get("improvement"),
                     "verified": confirmed, "confidence": result.get("confidence", "screening-only")}
         if section == "harness":
+            if group == "leverage":
+                return {"candidate": candidate, "comparison": meta.get("leverage")}
+            if group == "detail" and not meta.get("result"):
+                failed = load(run / "candidates" / candidate / "last-screen-failure.json", {})
+                if failed:
+                    return failed
             capsule = meta.get("profile") or {}
             return {"candidate": candidate, "status": meta.get("status"),
                     "profile_status": capsule.get("status"), "reason": capsule.get("reason"),

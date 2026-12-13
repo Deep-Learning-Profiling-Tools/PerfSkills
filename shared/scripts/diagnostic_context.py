@@ -1,7 +1,6 @@
 """Estimate the value of learning from the current branch, using measured progress."""
 
 import math
-from experiment_support import REPO, load
 
 
 def refined(plan):
@@ -28,20 +27,43 @@ def misses(state, row, threshold=1.02):
     return count
 
 
+def repeated_branch_loss(state, row):
+    """Check whether two linked correct edits missed the incumbent even at their upper bounds."""
+    parent = (state.get("candidates", {}).get(row["id"]) or {}).get("parent")
+    prior = (state.get("candidates", {}).get(parent) or {}).get("result") or {}
+    for sample in (row, prior):
+        ranking = sample.get("ranking") or {}
+        envelope = ranking.get("speedup_envelope")
+        if (not (sample.get("correctness") or {}).get("passed") or not envelope
+                or envelope[1] >= max(1., ranking.get("incumbent_at_screen") or 1.)):
+            return False
+    return True
+
+
+def plateau_questions(plan, nature, acquisition):
+    if "gpu-idle-visible" in nature:
+        options = [["sync", "launch-overhead"], ["call-context"], ["transfer"]]
+    else:
+        options = [["instruction-stalls"], ["memory-bandwidth", "gpu-occupancy"],
+                   ["causal-stall-attribution"]]
+        if refined(plan):
+            options += [["gpu-pc", "instruction-stalls"], ["gpu-source-line", "instruction-stalls"]]
+    options += acquisition.get("question_alternatives") or []
+    if "gvprof" in ((plan.get("profiling") or {}).get("artifacts") or []):
+        options.append(["value-redundancy"])
+    return [list(q) for q in dict.fromkeys(tuple(sorted(q)) for q in options if q)]
+
+
 def opportunity(plan, run, state, target):
     """A timing fraction is an Amdahl removal bound, never a Roofline prediction."""
-    meta = (state.get("candidates") or {}).get(target) or {}
-    artifact = (meta.get("profile") or {}).get("profile_artifact")
-    path = REPO / artifact if artifact else run / "profile.baseline.json"
-    profile = load(path, {})
-    wall = (profile.get("totals") or {}).get("wall_time_s")
-    top = (profile.get("hotspots") or [{}])[0]
-    duration = top.get("self_time_s")
-    if type(wall) in (int, float) and wall > 0 and type(duration) in (int, float):
-        ratio = duration / wall
-        if 0 <= ratio <= 1:
-            return ratio
-    return None
+    from region_leverage import active_capture
+    profile = active_capture(plan, run, state, target)
+    if not profile:
+        return None
+    wall = profile["totals"]["wall_time_s"]
+    seconds = max(h["self_time_s"] for h in profile["hotspots"] if h.get("kind") == "gpu-kernel"
+                  and type(h.get("self_time_s")) in (int, float) and 0 < h["self_time_s"] <= wall)
+    return seconds / wall
 
 
 def gains(plan, state, rows):

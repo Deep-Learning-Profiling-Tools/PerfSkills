@@ -11,6 +11,7 @@ def _locate_source(run: Path, workspace: Path, profile: Path, output: Path,
                    raw: Path) -> None:
     argv = [sys.executable, str(REPO / "shared/scripts/locate_source.py"),
             "--profile", str(profile), "--run-dir", str(output.parent),
+            "--experiment-run", str(run),
             "--source-root", str(workspace), "--repo-root", str(REPO),
             "--output", str(output), "--max-targets", "4",
             "--max-variants", "3", "--dependency-depth", "3", "--max-dependencies", "9"]

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 
 
 LIBRARY_MARKERS = ("cub::", "cuda::", "std::", "CUDA memcpy", "CUDA memset")
@@ -11,6 +12,49 @@ _IDENTIFIER = re.compile(r"^[A-Za-z_]\w*$")
 _CALL = re.compile(r"(?<![\w:])([A-Za-z_]\w*)\s*\(")
 _OCCA_ENTRY = re.compile(r"^_occa_([A-Za-z_]\w*)_[0-9]+$")
 _NON_SYMBOLS = {"lambda", "instance", "operator"}
+
+
+def static_link(name):
+    """Decode NVCC's length-prefixed translation-unit label without guessing a function."""
+    match = re.fullmatch(r"__nv_static_(\d{1,6})_(\w+)", name or "", re.ASCII)
+    if not match:
+        return name, None
+    size = int(match[1])
+    label, suffix = match[2][:size], match[2][size:]
+    unit = re.fullmatch(r"_[0-9a-fA-F]+_(\d{1,5})_(\w+)", label)
+    if not unit or not suffix.startswith("__Z"):
+        return name, None
+    length = int(unit[1])
+    if not 0 < length <= len(unit[2]) or unit[2][length:length+1] not in ("", "_"):
+        return name, None
+    return suffix[1:], unit[2][:length]
+
+
+def authored_names(names):
+    """Preserve the original profiler key. Demangle static aliases in one local call."""
+    unique = {name: static_link(name) for name in names if name.startswith("__nv_static_")}
+    entries = [(name, raw) for name, (raw, unit) in unique.items() if unit]
+    if not entries:
+        return {}
+    try:
+        proc = subprocess.run(["c++filt"], input="\n".join(raw for _, raw in entries) + "\n",
+                              text=True, capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    lines = proc.stdout.splitlines()
+    if proc.returncode or len(lines) != len(entries):
+        return {}
+    return {key: line for (key, raw), line in zip(entries, lines)
+            if line and line != raw and not line.startswith("_Z")}
+
+
+def static_sources(name, files):
+    """Never join a file-local symbol to the same name in a different compilation unit."""
+    _, unit = static_link(name)
+    if not unit:
+        return files
+    selected = [p for p in files if re.sub(r"[^a-zA-Z0-9_]", "_", p.name) == unit]
+    return selected if len(selected) == 1 else []
 
 
 def _head(name: str) -> str | None:
@@ -51,6 +95,7 @@ def symbol_candidates(name: str) -> list[str]:
     stopping at a generic launch helper.  The parser is lexical and remains
     independent of any benchmark or algorithm vocabulary.
     """
+    name = name.replace("(anonymous namespace)::", "")
     outer = _head(name)
     if outer is None:
         return []

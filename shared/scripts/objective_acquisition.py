@@ -98,9 +98,7 @@ def select(plan, run, state, *, scope, pattern=None, provider=None, candidate=No
     if scope == "application":
         from measured_checkpoint import select_best
         state.pop("best", None)
-        for cid, meta in state["candidates"].items():
-            if meta.get("result"):
-                select_best(plan, state, cid, meta["result"])
+        select_best(plan, state)
     else:
         from selection_objective import anchor_baseline
         anchor_baseline(run, state)

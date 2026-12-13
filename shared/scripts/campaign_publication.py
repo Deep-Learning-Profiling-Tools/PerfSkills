@@ -56,15 +56,17 @@ def publish(plan, plan_path, run, state, baseline, ids, phase, session, profiles
                                       "components": result.get("cost"),
                                       "profile_s": sum(x.get("spent_s", 0) for x in profiles),
                                       "static_s": sum((x.get("static") or {}).get("spent_s", 0) for x in profiles)}})
-    better = not kernel_mode(state) and point is not None and point > (state.get("best") or {}).get("improvement", 0)
-    if not kernel_mode(state) and enabled(plan) and state.get("best") and phase == "screen":
-        old = (state["candidates"].get(state["best"]["id"], {}).get("result") or {}).get("metric") or {}
-        new = by_id[winner].get("metric") or {}
-        if old.get("median") is not None and new.get("median") is not None:
-            better = new["median"] < old["median"] if plan["metric"].get("direction", "lower") == "lower" else new["median"] > old["median"]
-    if not kernel_mode(state) and (phase == "confirm" or not state.get("best") or better):
-        state["best"] = {"id": winner, "improvement": point,
-                         "workspace": state["candidates"][winner]["workspace"]}
+    if not kernel_mode(state) and (phase != "screen" or
+                                  plan["sampling"].get("measurement_policy") != "single-or-two-v3"):
+        better = point is not None and point > (state.get("best") or {}).get("improvement", 0)
+        if enabled(plan) and state.get("best") and phase == "screen":
+            old = (state["candidates"].get(state["best"]["id"], {}).get("result") or {}).get("metric") or {}
+            new = by_id[winner].get("metric") or {}
+            if old.get("median") is not None and new.get("median") is not None:
+                better = new["median"] < old["median"] if plan["metric"].get("direction", "lower") == "lower" else new["median"] > old["median"]
+        if phase == "confirm" or not state.get("best") or better:
+            state["best"] = {"id": winner, "improvement": point,
+                             "workspace": state["candidates"][winner]["workspace"]}
     from selection_objective import reconcile
     reconcile(plan, run, state)
     if phase == "confirm":

@@ -2,9 +2,7 @@
 """Quietly build and execute paired baseline/candidate samples."""
 
 from __future__ import annotations
-
 import os
-import re
 import subprocess
 import time
 
@@ -12,6 +10,7 @@ from campaign_io import REPO, check_oracle, expand, extract, resolve, reporting_
 from campaign_stats import SEED, decision, improvement, summarize
 from adaptive_policy import needs_second_pair
 from screening_quality import quality
+from screen_rejection import MetricFailure
 
 
 def run_command(item, label, sample_index, plan, run_dir, variables):
@@ -33,7 +32,10 @@ def run_command(item, label, sample_index, plan, run_dir, variables):
     stem.with_suffix(".stderr.txt").write_bytes(proc.stderr)
     stdout = proc.stdout.decode("utf-8", "replace")
     stderr = proc.stderr.decode("utf-8", "replace")
-    metric = extract(plan["metric"], stdout, stderr, wall_s, item_vars)
+    try:
+        metric = extract(plan["metric"], stdout, stderr, wall_s, item_vars)
+    except (OSError, ValueError) as exc:
+        raise MetricFailure(item["id"], exc, proc.returncode, wall_s, stem.with_suffix(".stderr.txt")) from exc
     oracle_started = time.perf_counter()
     oracle = check_oracle(plan.get("oracle"), proc.returncode, stdout, stderr, cwd, env,
                           item_vars, stem)
@@ -63,11 +65,8 @@ def run_build(item, plan, run_dir, variables):
     stem.with_suffix(".stdout.txt").write_bytes(proc.stdout)
     stem.with_suffix(".stderr.txt").write_bytes(proc.stderr)
     if proc.returncode:
-        from inspection_summary import failure
-        detail = failure(stem.with_suffix(".stderr.txt"))
-        missing = re.search(r"undefined reference to [`']([\w.$@]+)", detail)
-        if missing:
-            detail += f" | inspect --section harness --group link --candidate {item['id']} --target {missing[1]}"
+        from inspection_summary import build_failure
+        detail = build_failure(item_vars["run_dir"] or run_dir, item["id"], stem.with_suffix(".stderr.txt"))
         raise RuntimeError(f"build {item['id']} returned {proc.returncode}; {detail}; see {stem}.stderr.txt")
     return {"returncode": 0, "spent_s": time.perf_counter() - started,
             "stdout": str(stem.with_suffix(".stdout.txt")),
@@ -174,7 +173,11 @@ def bounded_candidate(base, candidate, plan, run_dir, variables):
     first_ratio = reference["metric"] / rows[0]["metric"] if direction == "lower" else rows[0]["metric"] / reference["metric"]
     unclear = needs_second_pair([reference["metric"]], [rows[0]["metric"]], direction, observed) or first_ratio < 1
     if rows[0]["oracle"]["passed"] and executions < limit and unclear:
-        rows.append(run_command(candidate, "candidate-" + candidate["id"] + "-01", 1, plan, run_dir, variables))
+        try:
+            rows.append(run_command(candidate, "candidate-" + candidate["id"] + "-01", 1, plan, run_dir, variables))
+        except MetricFailure as exc:
+            exc.samples = rows + exc.samples
+            raise
         executions += 1
     metric = summarize([r["metric"] for r in rows])
     baseline_metric = summarize([reference["metric"]])

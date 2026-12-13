@@ -17,11 +17,16 @@ def parse():
     prepare_parser.add_argument("--description", required=True)
     batch_parser = sub.add_parser("prepare-batch")
     batch_parser.add_argument("--candidate", action="append", required=True,
-                              help="exactly one ID:PARENT:MECHANISM[:DESCRIPTION] (PARENT=baseline, current, or candidate id); evaluate before the next candidate")
+                              help="one ID:PARENT with --option, or ID:PARENT:MECHANISM[:DESCRIPTION]")
+    batch_parser.add_argument("--option", action="append", nargs=6,
+                              metavar=("TIER[:PHASES]", "CUT_PCT", "VALID_PCT", "REL_TIME", "REL_TOKENS", "MECHANISM"),
+                              help="compare two or more proposed edits, preparing only the highest leverage one")
+    batch_parser.add_argument("--probe", action="append", nargs=4, metavar=("OPTION", "NEED", "PRIOR_PCT", "RELIABILITY_PCT"),
+                              help="price a diagnostic before preparing an edit whose benefit depends on a premise")
     for setup in (prepare_parser, batch_parser):
         setup.add_argument("--because", action="append", help="cite a delivered fact ID")
         setup.add_argument("--consider", action="append", help="next capability=rewrite hypothesis")
-        setup.add_argument("--trial", help="optional edit tier local|dataflow|algorithm[:measured phase]")
+        setup.add_argument("--trial", help="optional edit tier with measured phases or a parent ROI target ID")
     usage = sub.add_parser("usage", help="record campaign-specific cumulative client token usage")
     usage.add_argument("--session-tokens", required=True, type=int)
     for setup in (prepare_parser, batch_parser):
@@ -65,6 +70,12 @@ def parse():
     confirm_parser.add_argument("--retry-evidence", action="store_true",
                                 help="reuse unchanged passing final samples and retry only failed profiling/reporting")
     sub.add_parser("status")
+    decision_parser = sub.add_parser("plan-edit", help="compare priced edits and observations on a measured snapshot")
+    decision_parser.add_argument("--candidate")
+    model = decision_parser.add_mutually_exclusive_group(required=True)
+    model.add_argument("--model", help="JSON decision model, not a run-state file")
+    model.add_argument("--resume", help="previous decision ID to condition on --audit")
+    decision_parser.add_argument("--audit", help="assembly audit ID matching the saved selected probe")
     sub.add_parser("report", help="read the complete saved ledger; no measurements or token inventory")
     inspect_parser = sub.add_parser("inspect")
     inspect_parser.add_argument("--section", required=True,
@@ -77,4 +88,10 @@ def parse():
     inspect_parser.add_argument("--known", help="previous source content ID; return only changes")
     inspect_parser.add_argument("--target", help="one emitted source target id; returns at most 80 lines")
     inspect_parser.add_argument("--offset", type=int, default=0, help="source index or slice page offset")
+    inspect_parser.add_argument("--arch", help="compiled GPU architecture for SASS inspection")
+    inspect_parser.add_argument("--against", help="reference snapshot for SASS comparison")
+    inspect_parser.add_argument("--against-target", help="reference kernel name after a rename")
+    inspect_parser.add_argument("--claim", help="compare static SASS sites as OPCODE:decrease|increase|same")
+    inspect_parser.add_argument("--instructions", type=int, default=0, help="show a SASS page of up to 8 instructions")
+    inspect_parser.add_argument("--opcode", help="restrict an explicitly requested SASS page to one opcode root")
     return parser.parse_args()

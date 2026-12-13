@@ -5,6 +5,7 @@ from pathlib import Path
 
 from brief_facts import fmt_ms, format_oracle, token_counter
 from brief_ncu import render_ncu
+from brief_results import compact_latest as _compact_latest
 
 
 def _trim(value: str | None, max_chars: int) -> str | None:
@@ -61,27 +62,13 @@ def _compact_dependency_map(source_refs: list[dict]) -> str:
     ))
 
 
-def _compact_latest(latest: list[dict], limit: int) -> str:
-    if limit <= 0:
-        return ""
-    rows = [
-        (f"{item['id']} ROI={round(item['roi_speedup'],3) if item['roi_speedup'] else None}x "
-         f"{'PASS' if item['correct'] else 'FAIL'} "
-         f"kernel={round(item['mechanism_kernel_speedup'],3) if item['mechanism_kernel_speedup'] else None}x")
-        for item in (latest or [])
-    ]
-    if limit > 0 and len(rows) > limit:
-        return "; ".join(rows[:limit]) + f"; +{len(rows) - limit} more"
-    return "; ".join(rows)
-
-
 def render(run, phase, action, request, fingerprint, totals, top, shape, source_refs,
            frontier, history, iterations, best, features, ncu, latest, failed_gates,
            variant_refs=None, max_tokens=320, default_tokens=320, ncu_tokens=480,
            acquisition=None, current=None, application=None, baseline_quality=None):
     launch = shape.get("top_launch") or {}
     launch_text = ""
-    if launch:
+    if launch and top.get("calls") == 1:
         grid = "x".join(map(str, launch.get("grid") or []))
         block = "x".join(map(str, launch.get("block") or []))
         basis = f"{launch['basis']}: " if launch.get("basis") else ""
@@ -94,8 +81,10 @@ def render(run, phase, action, request, fingerprint, totals, top, shape, source_
         sync_s = shape.get("synchronization_time_s") or 0
         api_text = f" app=L={shape['kernel_launches']} S={sync}/{sync_s:.3g}s C={copies}/{copy_gb:.3g}GB"
     families = []
-    for item in (shape.get("hotspot_families") or [])[:3]:
+    for item in (row for row in shape.get("hotspot_families") or [] if row.get("members", 0) > 1):
         families.append(f"{item['name']}={item['time_s'] * 1000:.3g}ms/{item['calls']}")
+        if len(families) == 3:
+            break
     family_text = f" fam={','.join(families)}" if families else ""
     facts = ",".join((features or [])[:6]) or "none detected in emitted slices"
     oracle = _trim(format_oracle(request.get("correctness") or request.get("oracle") or {}), 120)
@@ -127,8 +116,10 @@ def render(run, phase, action, request, fingerprint, totals, top, shape, source_
             setup = (f" setup-copy={shape.get('setup_copy_bytes', 0) / 1e6:.1f}MB/"
                      f"{fmt_ms(shape.get('setup_copy_s'))}ms")
         basis = "process/GPU" if shape.get("timing_basis") == "process" else "ROI/GPU"
-        measure = (f"{'BASELINE' if acquisition else 'TIME'}: {basis}={fmt_ms(totals.get('wall_time_s'))}/"
-                   f"{fmt_ms(totals.get('gpu_busy_s'))}ms; top={top_name} "
+        elapsed = fmt_ms(totals.get("wall_time_s"))
+        busy = fmt_ms(totals.get("gpu_busy_s"))
+        time_text = f"{basis}={elapsed}/{busy}ms" if busy is not None else f"{basis.split('/')[0]}={elapsed}ms"
+        measure = (f"{'BASELINE' if acquisition else 'TIME'}: {time_text}; top={top_name} "
                    f"{fmt_ms(top.get('self_time_s'))}ms/{round(top.get('pct_of_wall') or 0,1)}% "
                    f"calls={top.get('calls')}; shape={','.join(shape['labels'])}.{setup}{launch_text}"
                    f"{api_text}{family_text}")
@@ -165,7 +156,7 @@ def render(run, phase, action, request, fingerprint, totals, top, shape, source_
             (0, verify),
             *(([(2, f"DEPENDENCY FRONTIER: {dependency_map}; connected slices are valid.")]
                if not current else [])),
-            *(([(0, f"LAST RESULTS: {latest_text}; rank unprofiled; only captured mechanisms are known.")]
+            *(([(0, f"LAST RESULTS: {latest_text}")]
                if include_latest else [])),
             *(([(0, line) for line in ncu_lines] if ncu_lines else [])),
             *(([(2 if ncu else 1, f"SOURCE FACTS: {facts}; syntax facts, not profiler mechanisms.")]

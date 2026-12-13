@@ -3,10 +3,6 @@
 
 from __future__ import annotations
 
-from profile_sources import _locate_source
-
-from profile_observations import timeline_observations, observation_capsule, comparison_baseline, _artifact_path, _candidate_ncu_enabled
-
 import os
 import shutil
 import subprocess
@@ -16,8 +12,12 @@ from pathlib import Path
 from experiment_support import (REPO, candidate_dir, display, expand, expanded_env, load,
                                 resolve, sha256, write)
 from kernel_runner import candidate_kernel_profile
-from profile_delta import cached_profile, profile_capsule, profile_signature, profile_variables
+from profile_delta import (TIMELINE_STAGES, profile_capsule,
+                           profile_signature, profile_variables, timeline_checkpoint)
 from profile_policy import ncu_sections, timeline_for_candidate
+from profile_sources import _locate_source
+from profile_observations import (cached_profile, comparison_baseline, observation_capsule,
+                                  publish_kernel_profile, timeline_observations, _candidate_ncu_enabled)
 from adaptive_policy import enabled, model_context
 from acquisition_limits import bounded, limited, remaining
 from bounded_process import run as run_process
@@ -55,7 +55,8 @@ def run_iteration_profile(plan: dict, run: Path, candidate_id: str, row: dict,
             not source_path.is_relative_to(profile_dir)):
         raise ValueError("iteration profile_output and source_targets must be under {profile_dir}")
     cache_path = profile_dir / "profile-cache.json"
-    signature = profile_signature(plan, workspace, variables)
+    timeline = adaptive and timeline_for_candidate(plan)
+    signature = profile_signature(plan, workspace, variables, timeline=timeline)
     cached = cached_profile(cache_path, signature, profile_path, diff_path, source_path)
     if cached:
         cached_ncu = cached.get("ncu") or {}
@@ -86,8 +87,14 @@ def run_iteration_profile(plan: dict, run: Path, candidate_id: str, row: dict,
                                          "sources": sha256(source_path)}})
         return capsule
 
-    shutil.rmtree(profile_dir, ignore_errors=True)
-    shutil.rmtree(profile_raw, ignore_errors=True)
+    details_path = profile_dir / "roi-metrics.json"
+    checkpoint_path = profile_dir / "timeline-checkpoint.json"
+    receipt = load(checkpoint_path) if timeline else None
+    resume_timeline = bool(receipt and receipt == timeline_checkpoint(
+        plan, run, workspace, candidate_id, signature, profile_path, details_path))
+    if not resume_timeline:
+        shutil.rmtree(profile_dir, ignore_errors=True)
+        shutil.rmtree(profile_raw, ignore_errors=True)
     profile_dir.mkdir(parents=True, exist_ok=True)
     profile_raw.mkdir(parents=True, exist_ok=True)
     profile_config = plan["iteration_profile"]
@@ -96,26 +103,17 @@ def run_iteration_profile(plan: dict, run: Path, candidate_id: str, row: dict,
                   expanded_env(profile_config.get("env", {}), variables))
     kernel = None
     if ncu_enabled and not timeline_for_candidate(plan):
-        timeline = Path(variables["baseline_profile"])
+        timeline = Path((plan.get("kernel_profile") or {}).get("timing_profile") or variables["baseline_profile"])
         kernel = candidate_kernel_profile(plan, run, candidate_id, workspace, timeline,
                                           parent_id, parent_kernel_profile, force=force_ncu)
         if kernel.get("status") not in {None, "complete"}:
             return {"id": candidate_id, "status": "blocked", "reason": kernel.get("reason"), "ncu": kernel}
-        captured = _artifact_path(kernel)
-        if captured.resolve() != profile_path.resolve():
-            shutil.copy2(captured, profile_path)
-        if kernel.get("disposition") == "reused":
-            reused = load(profile_path, {})
-            reused.update({"phase": "variant", "variant": candidate_id,
-                           "totals": {"wall_time_s": None, "gpu_busy_s": None, "attributed_s": None},
-                           "scope": {"timing_join": "context-only", "reused_from": parent_id}})
-            for hotspot in reused.get("hotspots", []):
-                hotspot.update({"self_time_s": None, "total_time_s": None,
-                                "pct_of_wall": None, "calls": None, "amdahl_ceiling": None})
-            write(profile_path, reused)
+        publish_kernel_profile(kernel, profile_path, candidate_id, parent_id)
         _locate_source(run, workspace, profile_path, source_path, profile_raw)
     else:
         for stage in profile_config["stages"]:
+            if resume_timeline and stage["id"] in TIMELINE_STAGES:
+                continue
             argv = [expand(value, variables) for value in stage["argv"]]
             cwd = resolve(stage.get("cwd", str(REPO)), variables)
             env = shared_env | expanded_env(stage.get("env", {}), variables)
@@ -129,6 +127,14 @@ def run_iteration_profile(plan: dict, run: Path, candidate_id: str, row: dict,
             if proc.returncode or missing:
                 raise RuntimeError(f"iteration profile stage {stage['id']} failed for {candidate_id}; "
                                    f"see {display(profile_raw)}")
+            if adaptive and stage["id"] == "nsys-reduce":
+                normalized = load(profile_path, {})
+                if normalized and normalized.get("variant") in {None, candidate_id}:
+                    write(profile_path, normalized | {"variant": candidate_id})
+                    receipt = timeline_checkpoint(plan, run, workspace, candidate_id,
+                                                  signature, profile_path, details_path)
+                    if receipt:
+                        write(checkpoint_path, receipt)
     if not profile_path.is_file():
         raise RuntimeError(f"iteration profiler did not produce {display(profile_path)}")
     if not source_path.is_file():

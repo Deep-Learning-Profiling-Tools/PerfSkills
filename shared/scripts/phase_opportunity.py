@@ -9,23 +9,44 @@ from performance_models import removal_ceiling
 from timeline_summary import kernel_families
 
 
-def application_phases(run, plan, sample):
+def application_phases(run, plan, sample, *, limit=3, include_envelope=False):
     metric = plan.get("metric") or {}
-    wall = sample.get("wall_s") or 0
-    if not wall or (metric.get("source") != "wall" and metric.get("scope") not in {"whole-process", "end-to-end"}):
+    scope_is_objective = metric.get("phase_scope") == "objective"
+    if not scope_is_objective and metric.get("source") != "wall" and metric.get("scope") not in {"whole-process", "end-to-end"}:
         return []
-    return [row | {"share": row["seconds"] / wall}
-            for row in from_sample(run, sample, metric) if 0 < row["seconds"] <= wall][:3]
+    duration = sample.get("metric" if scope_is_objective else "wall_s") or 0
+    return [row | {"share": row["seconds"] / duration} for row in from_sample(run, sample, metric)
+            if 0 < row["seconds"] <= duration
+            and (include_envelope or row.get("timer", row["phase"]) != metric.get("phase_envelope"))
+            and (not scope_is_objective or row["phase"] in metric.get("phase_timers", {}))][:limit]
 
 
-def _application_phase(run, plan, sample):
-    related = application_phases(run, plan, sample)
-    if not related or (related[0]["share"] < .25 and not related[0].get("marker")):
+def process_breakdown(run, plan, sample):
+    """Separate a declared program region from the rest of the same wall sample."""
+    metric = plan.get("metric") or {}
+    timer = metric.get("phase_envelope")
+    wall = sample.get("wall_s") or 0
+    if metric.get("source") != "wall" or not timer or wall <= 0:
+        return {}
+    region = next((row["seconds"] for row in from_sample(run, sample, metric)
+                   if row.get("timer", row["phase"]) == timer and 0 < row["seconds"] <= wall), None)
+    if region is None:
+        return {}
+    return {"timer": timer, "inside_s": region, "outside_s": wall - region}
+
+
+def application_phase(run, plan, sample, target=None):
+    related = application_phases(run, plan, sample, limit=None if target else 3, include_envelope=bool(target))
+    if not related:
         return None
-    leading = related[0]
-    return leading | {"kind": "application-phase", "basis": "unprofiled-process",
+    leading = next((row for row in related if row["phase"] == target), None) if target else related[0]
+    if not leading or (not target and leading["share"] < .25 and not leading.get("marker")):
+        return None
+    objective = (plan.get("metric") or {}).get("phase_scope") == "objective"
+    return leading | {"kind": "application-phase",
+                      "basis": "unprofiled-objective" if objective else "unprofiled-process",
                       "amdahl_removal_ceiling": removal_ceiling(leading["share"]),
-                      "related_timers": related, "action": "inspect-phase-source"}
+                      "related_timers": [leading] if target else related, "action": "inspect-phase-source"}
 
 
 def _runtime_work(details, wall):
@@ -53,7 +74,7 @@ def _handles(targets, names):
 
 
 def rank(run, plan, profile, details, targets, sample):
-    application = _application_phase(run, plan, sample)
+    application = application_phase(run, plan, sample)
     if application:
         return application
     totals = profile.get("totals") or {}
@@ -91,8 +112,15 @@ def current(run, plan, state, snapshot="baseline"):
 
     baseline = snapshot == "baseline"
     meta = (state.get("candidates") or {}).get(snapshot) or {}
-    application = _application_phase(run, plan, sample_for(run, state, snapshot))
+    application = application_phase(run, plan, sample_for(run, state, snapshot))
     if application:
+        if baseline:
+            profiled = (plan.get("profiling") or {}).get("phase_breakdown") or {}
+            ranges = profiled.get("ranges") or {}
+            alternative = next((row["phase"] for row in application["related_timers"][1:]
+                                if row["phase"] in ranges), None)
+            if alternative:
+                application["source_phase"] = alternative
         return application | {"snapshot": snapshot}
     capsule = (state.get("baseline_evidence") if baseline else meta.get("profile")) or {}
     path = resolve_artifact(run, capsule.get("profile_artifact")) if capsule.get("status") == "complete" else None
@@ -136,13 +164,14 @@ def compact(opportunity):
         host_line = (f"{api['name']} {api['calls']:,} calls, {host['seconds']:.3g}s GPU-idle overlap. "
                      f"Inspect its callers via {command}.")
     if kind == "application-phase":
-        detail = f"{item['phase']} {item['seconds']:.4g}s unprofiled ({item['share']:.0%} of process)."
+        scope = "objective" if item.get("basis") == "unprofiled-objective" else "process"
+        detail = f"{item['phase']} {item['seconds']:.4g}s unprofiled ({item['share']:.0%} of {scope})."
         if item["amdahl_removal_ceiling"]:
             detail += f" Removal ceiling {item['amdahl_removal_ceiling']:.2f}x."
         others = item.get("related_timers", [])[1:]
         if others:
             detail += " Also " + ", ".join(f"{row['phase']} {row['seconds']:.4g}s" for row in others) + "."
-            command += " --target PHASE"
+            command += f" --target {item.get('source_phase', 'PHASE')}"
     elif kind == "repeated-operations":
         api = item["apis"][0]
         detail = f"{api['name']} {api['calls']:,} calls, {item['seconds']:.3g}s GPU-idle overlap."

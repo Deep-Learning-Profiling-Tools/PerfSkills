@@ -38,7 +38,7 @@ def run_campaign(plan: dict, plan_path: Path, run: Path, state: dict,
                 from measured_checkpoint import recover
                 from shared_activity_measurement import resume
                 resume(run,state,ids[0],entry)
-                recover(plan, run, state, ids[0], entry)
+                recover(plan, run, state, entry)
                 refresh_brief(plan, run, state)
                 if needs or provider or evidence not in {"auto", "none"} or diagnose_ids:
                     from evidence_acquisition import acquire

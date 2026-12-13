@@ -72,12 +72,16 @@ def run_final_stages(plan: dict, run: Path, state: dict, campaign: dict) -> None
             timeline = candidate_dir(run, winner) / "profile/profile.json"
         target_changed = False
         if enabled(plan):
-            from kernel_identity import capture_regex
-            observed = (load(timeline, {}).get("hotspots") or [{}])[0].get("name")
-            target = capture_regex(observed, load(run / "compiler" / (winner + ".json"), {})) if observed else selected_kernel(load(timeline, {}))
+            from kernel_identity import capture_selector
+            profile = load(timeline, {})
+            observed = next((item["name"] for item in profile.get("hotspots", [])
+                             if item.get("kind") == "gpu-kernel" and item.get("name")), None)
+            selector = capture_selector(observed, load(run / "compiler" / (winner + ".json"), {}), "kernel")
+            target = selector["target_regex"] or selected_kernel(profile)
             target_changed = target != kernel_config.get("variant_kernel_regex")
             plan = copy.deepcopy(plan)
-            plan["kernel_profile"]["variant_kernel_regex"] = target
+            plan["kernel_profile"].update(variant_kernel_regex=target, exact_kernel=False,
+                                          kernel_name_base=selector.get("target_name_base", "demangled"))
             if (plan.get("source") or {}).get("fingerprint_globs"):
                 from iteration_profile import _locate_source
                 started = time.perf_counter()

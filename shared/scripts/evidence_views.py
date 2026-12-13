@@ -1,6 +1,6 @@
 """Project literal normalized observations into bounded, provider-neutral drilldowns."""
 
-from kernel_evidence import compact_ncu
+from kernel_evidence import compact_ncu, mapped_source
 
 
 def groups(profile, counters=None):
@@ -10,6 +10,8 @@ def groups(profile, counters=None):
         ("stalls", "stalls"), ("findings", "findings")) if provider.get(key)}
     if counters is None:
         counters = compact_ncu(profile) or {}
+    if location := mapped_source(counters.get("source_location") or {}):
+        result.setdefault("locations", [location])
     if counters.get("stalls"):
         result.setdefault("stalls", counters["stalls"])
     facts = []

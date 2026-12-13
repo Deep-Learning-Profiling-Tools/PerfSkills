@@ -34,17 +34,25 @@ def proposal(plan, run, state, parent, args):
         if not sep or not re.fullmatch(r"[a-z][a-z0-9-]{0,48}", need) or not edit.strip():
             raise ValueError("--consider expects capability=rewrite hypothesis")
         alternatives[need] = edit.strip()
+    branch = set(lineage(state, parent))
+    context_from = {}
     for key in ids:
         if not re.fullmatch(r"[0-9a-f]{16}", key):
             raise ValueError("invalid evidence id")
         fact = load(run / "facts" / (key + ".json"), {})
-        if fact.get("snapshot") not in lineage(state, parent):
-            raise ValueError("cited evidence must have been delivered on the chosen branch")
+        if not fact or not fact.get("snapshot"):
+            raise ValueError("no delivered fact matches that evidence id")
         snapshot = fact["snapshot"]
         fingerprint = identity(state, snapshot)
         if not fingerprint or fingerprint != fact.get("fingerprint"):
             raise ValueError("cited source snapshot has been superseded")
-    return {"hypothesis": {"because": ids, "alternatives": alternatives}}
+        if snapshot not in branch:
+            # A competing branch can inform a comparison, but cannot train
+            # outcome credit for an edit on the retained branch.
+            context_from[key] = snapshot
+    return {"hypothesis": {"because": [key for key in ids if key not in context_from],
+                           **({"context_from": context_from} if context_from else {}),
+                           "alternatives": alternatives}}
 
 
 def identity(state, cid):

@@ -50,7 +50,8 @@ def configure(plan):
     launchers = ({"PW_COMPILER_LAUNCHER": launcher, "CCACHE_DEPEND": "1"} if mode == "launcher" else
                  dict.fromkeys(_LAUNCHERS, launcher))
     cache_env = {
-        "CCACHE_DIR": "{repo}/runs/_cache/compiler-objects" if wrapper else "{run_dir}/compiler-cache",
+        "CCACHE_DIR": (plan.get("env") or {}).get("CCACHE_DIR") or (
+            "{repo}/runs/_cache/compiler-objects" if wrapper else "{run_dir}/compiler-cache"),
         "CCACHE_BASEDIR": "{run_dir}",
         "CCACHE_COMPILERCHECK": "content",
         **launchers,

@@ -31,7 +31,7 @@ QUESTION_SECTIONS = {
     "cache": ["MemoryWorkloadAnalysis"],
     "warp-divergence": ["SourceCounters"],
     "gpu-source-line": ["SourceCounters"],
-    "gpu-roofline": [ROOFLINE_SECTION],
+    "gpu-roofline": ["SpeedOfLight", ROOFLINE_SECTION],
 }
 
 

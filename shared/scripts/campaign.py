@@ -42,10 +42,10 @@ def main():
                       plan["sampling"].get("mode") == "adaptive" and 1 <= len(candidates) <= 2)
     if len(candidates) != 1 and not adaptive_final:
         raise ValueError("campaign plans must contain exactly one candidate")
+    phase = plan.get("phase", "confirm")
+    results = []
     try:
-        phase = plan.get("phase", "confirm")
         builds = {baseline["id"]: run_build(baseline, plan, run_dir, variables)}
-        results = []
         for index, candidate in enumerate(candidates, 1):
             builds[candidate["id"]] = run_build(candidate, plan, run_dir, variables)
             if phase != "final-only":
@@ -106,6 +106,15 @@ def main():
         result = {"protocol": "profileweaver.campaign-result/v1", "status": "failed",
                   "run_id": plan["run_id"], "fingerprint": fingerprint,
                   "elapsed_s": time.perf_counter() - started, "error": str(exc)}
+        if phase == "screen" and plan["sampling"].get("measurement_policy") == "single-or-two-v3":
+            from screen_rejection import MetricFailure, receipt
+            rejected = receipt(plan, run_dir, results)
+            if isinstance(exc, MetricFailure) and exc.receipt["candidate"] == candidates[0]["id"]:
+                rejected = exc.receipt
+                results.append({"samples": {"candidate": exc.samples}})
+            if rejected:
+                result["rejected_screen"] = rejected
+                result["cost"] = campaign_cost(builds, results, {}, phase, result["elapsed_s"])
         write(result_path, result)
         print(json.dumps({"status": "failed", "run_id": plan["run_id"],
                           "error": str(exc), "result": str(result_path)}, separators=(",", ":")))

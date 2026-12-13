@@ -27,23 +27,47 @@ def profile_variables(plan: dict, run: Path, candidate_id: str, workspace: Path)
     return values
 
 
-def profile_signature(plan: dict, workspace: Path, values: dict[str, str]) -> str:
+def profile_signature(plan: dict, workspace: Path, values: dict[str, str], *, timeline=False) -> str:
     dependencies = []
     for stage in plan["iteration_profile"]["stages"]:
         for value in stage.get("fingerprint_inputs", []):
             path = resolve(value, values)
             dependencies.append({"path": str(path),
                                  "sha256": sha256(path) if path.is_file() else None})
+    kernel_config = plan.get("kernel_profile") or {}
+    needs = kernel_config.get("evidence_needs") or []
     material = {
-        "normalization_revision": 2,
+        "normalization_revision": 3 if "gpu-source-line" in needs else 2,
         "contract": plan["iteration_profile"],
         "kernel_contract": plan.get("kernel_profile"),
         "source": source_state(workspace, plan["source"]["fingerprint_globs"]),
         "baseline_profile_sha256": sha256(Path(values["baseline_profile"])),
         "dependencies": dependencies,
     }
+    if timing_profile := kernel_config.get("timing_profile"):
+        material["joined_timing_sha256"] = sha256(Path(timing_profile))
+        material["normalization_revision"] = 5
+    if timeline:
+        # Asking a different question of the same timeline does not change
+        # which application, streams, or activities the capture records.
+        material.pop("kernel_contract")
+        material["timeline_environment"] = plan.get("env"), plan.get("execution", {}).get("env")
     return hashlib.sha256(json.dumps(material, sort_keys=True,
                                      separators=(",", ":")).encode()).hexdigest()
+
+
+TIMELINE_STAGES = {"nsys-capture", "nsys-export", "nsys-reduce"}
+
+
+def timeline_checkpoint(plan, run, workspace, candidate, signature, profile, details):
+    """Bind an already reduced trace to the exact application image and plan."""
+    from device_images import paths
+
+    images = paths(plan, run, workspace, candidate)
+    if len(images) != 1 or not profile.is_file() or not details.is_file():
+        return None
+    return {"signature": signature, "binary_sha256": sha256(images[0]),
+            "profile_sha256": sha256(profile), "details_sha256": sha256(details)}
 
 
 def _metric(item: dict, name: str):
@@ -170,18 +194,3 @@ def profile_capsule(plan: dict, candidate_id: str, baseline: dict, variant: dict
     if plan.get("adaptive_target_changed"):
         result["target"] = {"comparison_scope": "different-kernel-symbols", "delta": None}
     return {key: value for key, value in result.items() if value is not None}
-
-
-def cached_profile(cache_path: Path, signature: str, profile_path: Path,
-                   diff_path: Path, source_path: Path) -> dict | None:
-    cached = load(cache_path, {})
-    if (cached.get("signature") != signature or not profile_path.is_file() or
-            not diff_path.is_file() or not source_path.is_file()):
-        return None
-    hashes = cached.get("artifacts") or {}
-    if (hashes.get("profile") != sha256(profile_path) or
-            hashes.get("diff") != sha256(diff_path) or
-            hashes.get("sources") != sha256(source_path)):
-        return None
-    capsule = cached.get("capsule")
-    return capsule | {"cache": "hit"} if isinstance(capsule, dict) else None

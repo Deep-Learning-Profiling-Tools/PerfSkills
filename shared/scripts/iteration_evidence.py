@@ -2,18 +2,15 @@
 
 from copy import deepcopy
 import hashlib
-import json
 from pathlib import Path
 
-from brief_facts import token_counter
 from brief_current import current_evidence
 from candidate_evidence import profile_for
-from compiler_evidence import for_target
+from compiler_evidence import screen_resources
 from kernel_identity import simple_base
-from experiment_support import display, load, write
-from terminal_view import terminal_ncu
+from experiment_support import display, load
 from evidence_scope import requires_roi
-from iteration_packet import emit_packet
+from iteration_packet import emit_packet, ncu_observations
 from source_inspect import index_path
 
 
@@ -47,8 +44,7 @@ def build(plan: dict, run: Path, state: dict, capsule: dict, row: dict, *, confi
     top = (profile.get("hotspots") or [{}])[0] if acquired else {}
     name = ncu.get("kernel") or top.get("name") or (capsule.get("next") or {}).get("name")
     anchor = current_evidence(run, state, candidate_id=candidate_id, require_roi=requires_roi(plan)) if not acquired else None
-    static_name = name or (anchor or {}).get("name")
-    resources = for_target(capsule.get("static") or load(run / "compiler" / (candidate_id + ".json"), {}) or {}, static_name)
+    resources = screen_resources(run, state, candidate_id, capsule, name, anchor, acquired)
     actual_resource = (resources.get("kernels") or [{}])[0]
     source_path = index_path(run, "final" if final else candidate_id)
     sources = load(source_path, {})
@@ -79,6 +75,9 @@ def build(plan: dict, run: Path, state: dict, capsule: dict, row: dict, *, confi
                        "execution_identity": "observed" if acquired else "historical-name-only",
                        **{k: actual_resource[k] for k in ("registers", "local_bytes", "stack_bytes", "shared_bytes") if k in actual_resource}},
             "unknowns": [], "detail": display(run / "candidates" / candidate_id / "evidence.json")}
+    from probe_information import note
+    if not evidence_only and not confirmation:
+        view["acquisition"].update(note(plan, run, candidate_id, acquisition))
     if acquisition.get("status") == "blocked":
         view["unknowns"] += [f"{item['skill']}: {item['reason']}" for item in acquisition.get("unavailable", [])[:2]]
     if row.get("measurement_role"):
@@ -97,11 +96,7 @@ def build(plan: dict, run: Path, state: dict, capsule: dict, row: dict, *, confi
         view["acquisition"]["unavailable_reason"] = capsule.get("reason")
         view["unknowns"] += capsule.get("unanswered", [])
     if ncu:
-        counter = terminal_ncu(ncu, findings=True) or {}
-        counter.pop("artifact", None)
-        counter.pop("gpa_alternatives", None)
-        counter["classification_source"] = "NCU-derived-rules"
-        view["observations"]["counters"] = counter
+        view["observations"].update(ncu_observations(ncu, acquisition.get("needs") or []))
         if final:
             actual = (profile.get("tool") or {}).get("name")
             timing_provider = {"cupti-activity": "pw-cupti", "nsight-systems": "pw-nsight-systems"}.get(actual, actual)

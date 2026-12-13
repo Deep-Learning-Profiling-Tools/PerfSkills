@@ -5,6 +5,7 @@ import json
 import math
 import sys
 from experiment_support import REPO, load, write
+from kernel_evidence import mapped_source
 from skill_binding import enabled, digest, binding, context, store_path, recipe_key
 
 
@@ -31,6 +32,8 @@ def observed(capsule):
             caps.add("memory-bandwidth")
         if (ncu.get("roofline") or {}).get("status") == "complete":
             caps.add("gpu-roofline")
+        if mapped_source(ncu.get("source_location") or {}):
+            caps.add("gpu-source-line")
     return caps
 
 

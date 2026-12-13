@@ -78,7 +78,13 @@ def ensure_baseline_profile(plan: dict, run: Path, baseline: Path,
            expanded_env(plan.get("execution", {}).get("env", {}), values) |
            expanded_env(plan["iteration_profile"].get("env", {}), values))
     execution = plan.get("execution") or {}
-    if execution.get("build"):
+    if execution.get("prebuilt_baseline"):
+        from prebuilt_baseline import stage
+        artifact = stage(plan, baseline, values)
+        write(run / "prebuilt-baseline.json", artifact)
+        progress(plan, run, "build", "skipped", reason="prebuilt-baseline", build_s=0,
+                 binary_sha256=artifact["binary_sha256"])
+    elif execution.get("build"):
         progress(plan, run, "build", "running")
         argv = [expand(item, values) for item in execution["build"]]
         cwd = resolve(execution.get("build_cwd", "{workspace}"), values)

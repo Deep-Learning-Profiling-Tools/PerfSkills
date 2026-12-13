@@ -94,16 +94,18 @@ def run_kernel_profile(plan: dict, run: Path, candidate_id: str, workspace: Path
         raise RuntimeError(f"NCU capture failed for {candidate_id}; see {display(raw)}")
 
     reduce = [sys.executable, str(REDUCE), "--csv", str(raw / "metrics.csv"),
-              "--capture-metadata", str(raw / "capture.json"), "--details-csv", str(raw / "details.csv"),
+              "--capture-metadata", str(raw / "capture.json"),
               "--timeline-profile", str(timeline),
               "--run-id", plan["run_id"], "--phase", phase, "--output", str(output),
               "--diagnostics-output", str(diagnostics), "--drilldown-dir", str(drilldowns)]
-    if not limited(plan) or (raw / "source.csv").is_file():
-        reduce += ["--source-csv", str(raw / "source.csv")]
     if candidate_id not in {"baseline", "final"}:
         reduce += ["--variant", candidate_id]
     elif candidate_id == "final" and load(timeline, {}).get("variant"):
         reduce += ["--variant", load(timeline, {})["variant"]]
+    if config.get("timing_profile"):
+        reduce.append("--join-saved-timing")
+        if config.get("timing_target"):
+            reduce += ["--timing-target", config["timing_target"], "--timing-filter", config["timing_filter"]]
     reduced = subprocess.run(reduce, cwd=REPO, capture_output=True, text=True, timeout=remaining(60))
     (raw / "controller-reduce.stdout.txt").write_text(reduced.stdout)
     (raw / "controller-reduce.stderr.txt").write_text(reduced.stderr)

@@ -12,6 +12,15 @@ def load(path: Path):
     return json.loads(path.read_text())
 
 
+def registered_skills(registry):
+    for skill in registry.get("skills", []):
+        # Older registries omit the SourceCounters question implemented by the adapter.
+        if skill["skill"] == "pw-nsight-compute" and "gpu-source-line" not in skill["answers"]:
+            yield skill | {"answers": [*skill["answers"], "gpu-source-line"]}
+        else:
+            yield skill
+
+
 def available(skill, forced=frozenset(), artifacts=frozenset(), tool_paths=None):
     tool_paths = tool_paths or {}
     if forced:
@@ -61,7 +70,7 @@ def select(registry, needs, forced=frozenset(), artifacts=frozenset(), tool_path
            policy_path=None, allow_unavailable=False):
     needs = set(needs)
     candidates = []
-    for skill in registry["skills"]:
+    for skill in registered_skills(registry):
         answers = set(skill["answers"])
         if not forced and skill["skill"] == "pw-cupti":
             from cupti_pc import CAPABILITIES, probe as pc_probe
