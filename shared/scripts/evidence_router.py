@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from profiler_registry import available
+from profiler_registry import available, registered_skills
 from experiment_support import REPO, load
 from native_profiler_probe import PROVIDERS, probe as native_probe
 from evidence_opportunity import with_cost
@@ -53,7 +53,7 @@ def route(plan: dict, state: dict, acquisition: dict, needs: list[str] | None = 
                      else ["memory-latency", "instruction-stalls"])
     aliases = {"gpu-kernel-time": "gpu-hotspot"}
     needs = list(dict.fromkeys(aliases.get(need, need) for need in needs))
-    skills = load(REPO / "shared/config/registry.json", {}).get("skills", [])
+    skills = list(registered_skills(load(REPO / "shared/config/registry.json", {})))
     supported = {need for skill in skills for need in skill["answers"]}
     supported.update(need for spec in (plan.get("evidence_adapters") or {}).values()
                      for need in spec.get("capabilities", []))
@@ -84,6 +84,13 @@ def route(plan: dict, state: dict, acquisition: dict, needs: list[str] | None = 
             continue
         if not set(needs).issubset(skill["answers"]):
             continue
+        if name == "pw-nsight-compute" and "gpu-source-line" in needs:
+            if acquisition.get("question_origin") != "agent":
+                continue
+            config = plan.get("kernel_profile") or {}
+            if config.get("enabled") is False or "SourceCounters" not in (config.get("available_sections") or []):
+                rejected.append({"skill": name, "reason": "NCU source counters not enabled and verified"})
+                continue
         # CPU cache/bandwidth and GPU value redundancy do not replace GPU counters.
         if (name == "pw-perf" or
                 (name == "pw-gvprof" and not set(needs).issubset({"value-redundancy"})) or

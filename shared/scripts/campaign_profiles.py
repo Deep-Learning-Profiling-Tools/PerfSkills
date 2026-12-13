@@ -13,8 +13,8 @@ from capture_history import preserve, record_collection_failure
 from evidence_router import fresh_calibration
 from evidence_scope import primary_target, requires_roi, roi_scope
 from experiment_support import load, write
-from kernel_evidence import attach_advice
-from kernel_identity import capture_selector, simple_base
+from kernel_evidence import attach_advice, mark_source_answer
+from kernel_identity import capture_selector, inventory_base
 from screening_quality import diagnostic_disagreement
 
 
@@ -44,10 +44,13 @@ def profile_candidates(plan, run, state, baseline, ids, phase, session, evidence
                     resources = compiler_evidence(plan, run,
                         Path(state["candidates"][candidate_id]["workspace"]), candidate_id, parent_id)
                     previous_resources = load(run / "compiler" / (parent_id + ".json"), {})
-                    before_names = {simple_base(x.get("name")) for x in previous_resources.get("all_kernels", [])}
-                    if before_names:
-                        resources["new_kernel_bases"] = sorted({base for x in resources.get("all_kernels", [])
-                            if (base := simple_base(x.get("name"))) and base not in before_names})
+                    if previous_resources.get("normalization_revision") == resources.get("normalization_revision"):
+                        before = {name for row in previous_resources.get("all_kernels", [])
+                                  if (name := inventory_base(row))}
+                        if before:
+                            after = {name for row in resources.get("all_kernels", [])
+                                     if (name := inventory_base(row))}
+                            resources["new_kernel_bases"] = sorted(after - before)
                     parent_profile = (state["candidates"].get(parent_id) or {}).get("profile") or {}
                     if not primary_target(plan, parent_profile):
                         parent_profile = {}
@@ -129,6 +132,7 @@ def profile_candidates(plan, run, state, baseline, ids, phase, session, evidence
                        "new_benchmark_runs": 0}
             write(failure, capsule | {"exception": type(exc).__name__, "error": str(exc),
                                      "acquisition": acquisition})
+        mark_source_answer(capsule, acquisition)
         capsule["spent_s"] = time.perf_counter() - profile_started
         record_collection_failure(state, candidate_id, capsule)
         if capsule.get("fallback_attempts"):

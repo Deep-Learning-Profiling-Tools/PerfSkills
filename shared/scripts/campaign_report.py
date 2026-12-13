@@ -95,6 +95,13 @@ def compact(plan, run, state, verdict):
     result["report"] = {"complete": ledger["complete"], "iterations": len(ledger["rows"]), "markdown": str(run/"ITERATIONS.md"),
                         "json": str(run/"iteration-ledger.json"), "exact_changes": "candidates/<id>/source-changes.json"}
     result["resource_summary"] = str(run/"resource-summary.json")
+    if winner := verdict.get("winner"):
+        from application_phases import sample_for
+        baseline, selected = (sample_for(run, state, item) for item in ("baseline", winner))
+        if baseline.get("wall_s") is not None and selected.get("wall_s") is not None:
+            result["unprofiled_wall_s"] = {"baseline": baseline["wall_s"], "winner": selected["wall_s"]}
+    if verdict.get("profile"):
+        result["winner_profile"] = verdict["profile"]
     result["next_action"] = "report-saved-results"
     return result
 

@@ -4,13 +4,16 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
 from ncu_artifacts import read_rules, read_source_hotspots, write_drilldowns
 from ncu_csv import load, read_metrics, write
 from ncu_kernel import choose_bottleneck, reduce_kernel
+from ncu_source_lines import correlate
 from ncu_timing import join
 
 PROTOCOL = "profileweaver.ncu-diagnostics/v1"
@@ -23,6 +26,9 @@ def main() -> int:
     parser.add_argument("--details-csv", type=Path)
     parser.add_argument("--source-csv", type=Path)
     parser.add_argument("--timeline-profile", type=Path)
+    parser.add_argument("--join-saved-timing", action="store_true")
+    parser.add_argument("--timing-target")
+    parser.add_argument("--timing-filter")
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--phase", choices=["baseline", "variant", "reprofile"], required=True)
     parser.add_argument("--variant")
@@ -49,6 +55,7 @@ def main() -> int:
     drilldowns = write_drilldowns(grouped, drilldown_dir, args.max_group_metrics)
     rules = read_rules(details_path)
     source_hotspots = read_source_hotspots(source_path)
+    correlate(source_hotspots, capture)
     for group, values in (("rules", rules), ("source", source_hotspots)):
         if not values:
             continue
@@ -81,7 +88,15 @@ def main() -> int:
 
     timeline = load(args.timeline_profile, {})
     top = kernels[0] if kernels else {"name": "unknown-kernel"}
-    totals, hotspots, timing_provenance = join(timeline, kernels, args.phase, args.variant, args.run_id)
+    resolved = capture.get("resolved") or {}
+    exact_filter = re.fullmatch(r"\^(?:_Z|__nv_static_)[A-Za-z0-9_]+\$", args.timing_filter or "")
+    exact_target = (args.timing_target if exact_filter and resolved.get("kernel_name_base") == "mangled"
+                    and resolved.get("kernel_filter") == "regex:" + args.timing_filter else None)
+    totals, hotspots, timing_provenance = join(timeline, kernels, args.phase, args.variant, args.run_id,
+                                              demangled_spacing=args.join_saved_timing,
+                                              exact_target=exact_target)
+    if args.join_saved_timing and timing_provenance["timing_join"] == "same-candidate-and-symbol":
+        timing_provenance["timing_profile_sha256"] = hashlib.sha256(args.timeline_profile.read_bytes()).hexdigest()
     capture_command = (capture.get("capture") or {}).get("command", "")
     run_command = args.run_command or (timeline.get("workload") or {}).get("run_command") or ""
     profile = {

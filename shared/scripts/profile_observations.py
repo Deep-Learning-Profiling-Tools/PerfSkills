@@ -1,8 +1,9 @@
 """Describe current profile observations and their comparison scope."""
 
 from pathlib import Path
+from shutil import copy2
 from profile_policy import timeline_for_candidate
-from experiment_support import REPO, display
+from experiment_support import REPO, display, load, sha256, write
 
 
 def timeline_observations(profile, details):
@@ -72,6 +73,35 @@ def comparison_baseline(plan, run, variables, ncu_enabled, adaptive=False):
 def _artifact_path(value: dict) -> Path:
     path = Path(value.get("source_artifact") or value["artifact"])
     return path if path.is_absolute() else REPO / path
+
+
+def publish_kernel_profile(kernel, profile_path, candidate_id, parent_id):
+    captured = _artifact_path(kernel)
+    if captured.resolve() != profile_path.resolve():
+        copy2(captured, profile_path)
+    if kernel.get("disposition") == "reused":
+        reused = load(profile_path, {})
+        reused.update({"phase": "variant", "variant": candidate_id,
+                       "totals": {"wall_time_s": None, "gpu_busy_s": None, "attributed_s": None},
+                       "scope": {"timing_join": "context-only", "reused_from": parent_id}})
+        for hotspot in reused.get("hotspots", []):
+            hotspot.update({"self_time_s": None, "total_time_s": None,
+                            "pct_of_wall": None, "calls": None, "amdahl_ceiling": None})
+        write(profile_path, reused)
+
+
+def cached_profile(cache_path: Path, signature: str, profile_path: Path,
+                   diff_path: Path, source_path: Path) -> dict | None:
+    cached = load(cache_path, {})
+    if (cached.get("signature") != signature or not profile_path.is_file()
+            or not diff_path.is_file() or not source_path.is_file()):
+        return None
+    hashes = cached.get("artifacts") or {}
+    if (hashes.get("profile") != sha256(profile_path) or hashes.get("diff") != sha256(diff_path)
+            or hashes.get("sources") != sha256(source_path)):
+        return None
+    capsule = cached.get("capsule")
+    return capsule | {"cache": "hit"} if isinstance(capsule, dict) else None
 
 
 def _candidate_ncu_enabled(plan: dict, phase: str, force: bool) -> bool:

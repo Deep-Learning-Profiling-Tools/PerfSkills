@@ -33,8 +33,9 @@ def inspect(plan, run, variables, target, candidate=None, limit=6):
     if not cache:
         return {"status": "unavailable", "reason": "no run-local Ninja cache"}
     cache = resolve(cache, variables).resolve()
-    if not cache.is_relative_to(run.resolve()):
-        raise ValueError("build dependency cache must be inside the run directory")
+    shared = cache == run.resolve().parent / "_kripke_cmake"
+    if not shared and not cache.is_relative_to(run.resolve()):
+        raise ValueError("build dependency cache must be inside the run directory or its shared build cache")
     markers = sorted(cache.glob(f"*/{SNAPSHOT}"), key=lambda path: path.stat().st_mtime_ns, reverse=True)
     if not markers:
         return {"status": "unavailable", "reason": "no completed build graph"}
@@ -49,7 +50,12 @@ def inspect(plan, run, variables, target, candidate=None, limit=6):
             return {"status": "busy", "reason": "build graph is being updated"}
         if (build / ".needs-configure").exists():
             return {"status": "unavailable", "reason": "build has not completed"}
-        snapshot = marker.read_text().strip().removeprefix("build-")
+        receipt = marker.read_text().splitlines()
+        if not receipt:
+            return {"status": "unavailable", "reason": "missing build snapshot receipt"}
+        if shared and (len(receipt) != 2 or receipt[0] != plan.get("run_id")):
+            return {"status": "unavailable", "reason": "latest build belongs to another run"}
+        snapshot = receipt[-1].removeprefix("build-")
         if candidate and candidate != snapshot:
             return {"status": "unavailable", "snapshot": snapshot, "requested_snapshot": candidate}
         cache_lines = (build / "CMakeCache.txt").read_text(errors="replace").splitlines()

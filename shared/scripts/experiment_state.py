@@ -29,7 +29,7 @@ def context(plan: dict) -> tuple[Path, dict[str, str]]:
     return run, variables
 
 
-def read_plan(path: Path) -> tuple[dict, Path, dict[str, str]]:
+def read_plan(path: Path, *, execute: bool = False) -> tuple[dict, Path, dict[str, str]]:
     plan = load(path.resolve(), {})
     schema = load(REPO / "shared/schema/experiment-plan.schema.json", {})
     errors, _ = errors_for(schema, plan)
@@ -37,6 +37,9 @@ def read_plan(path: Path) -> tuple[dict, Path, dict[str, str]]:
         raise ValueError("invalid experiment plan: " + "; ".join(errors[:3]))
     if plan.get("version") != 1:
         raise ValueError("experiment plan must have version=1")
+    if execute:
+        from startup_provenance import require_cuda_allocation
+        require_cuda_allocation(plan)
     run, variables = context(plan)
     source = plan.get("source") or {}
     if not source.get("baseline_dir") or not source.get("fingerprint_globs"):

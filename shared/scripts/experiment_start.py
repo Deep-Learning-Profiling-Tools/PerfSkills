@@ -1,10 +1,4 @@
-"""Create a measured experiment from one workload directory.
-
-The start path loads or infers the workload contract, snapshots the baseline,
-generates internal plans, then delegates cached preflight and baseline profiling
-to ``experiment_state.ensure_initialized``.  It returns only the plan and the
-bounded evidence files needed by the agent.
-"""
+"""Snapshot one workload and return its controller and bounded initial evidence."""
 
 from __future__ import annotations
 
@@ -21,16 +15,17 @@ from experiment_state import ensure_initialized, read_plan
 from experiment_support import REPO, display, load, write
 from start_contract import experiment, preflight, substitute, tools
 from start_manifest import load_manifest
-from startup_provenance import record, source_comparison
+from startup_provenance import record, slurm_cuda_binding, source_comparison
+from workspace_snapshot import run_root
 
 
 def slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")[:48] or "workload"
 
 
-def gpu_facts(found: dict[str, str], host_command=None) -> dict[str, str]:
+def gpu_facts(found: dict[str, str], host_command=None, device=None) -> dict[str, str]:
     import subprocess
-    proc = subprocess.run([found["nvidia-smi"], "--query-gpu=compute_cap",
+    proc = subprocess.run([found["nvidia-smi"], *(["-i", device] if device else []), "--query-gpu=compute_cap",
                            "--format=csv,noheader"], capture_output=True, text=True)
     arch = (proc.stdout.splitlines() or [""])[0].strip().replace(".", "")
     if proc.returncode or not arch.isdigit():
@@ -49,6 +44,8 @@ def run(argv: list[str]) -> dict:
     parser = argparse.ArgumentParser(prog="experiment.py start")
     parser.add_argument("--workload", required=True, type=Path)
     parser.add_argument("--run-id")
+    parser.add_argument("--run-root", type=Path,
+                        help="directory for all run artifacts; use node-local storage for fast CoW snapshots")
     parser.add_argument("--baseline-reference", type=Path,
                         help="require declared source (including headers) to match this baseline directory")
     budget_args = parser.add_mutually_exclusive_group()
@@ -68,7 +65,6 @@ def run(argv: list[str]) -> dict:
         args.iterations = args.up_to_iterations
     if args.iterations < 1 or args.repairs < 1:
         raise ValueError("iterations and repairs must be positive")
-    # 1. Resolve the workload contract and create an immutable baseline snapshot.
     manifest, manifest_path, source = load_manifest(args.workload)
     if args.baseline_reference:
         reference = args.baseline_reference.resolve()
@@ -80,7 +76,13 @@ def run(argv: list[str]) -> dict:
                              f"added={comparison['added'][:8]}, changed={comparison['changed'][:8]}")
     run_id = args.run_id or (datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") +
                              slug(manifest["name"]))
-    run_dir = REPO / "runs" / run_id
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", run_id):
+        raise ValueError("run ID must be a safe single directory name")
+    # An explicit run root takes precedence. Existing shared runs can still be
+    # resumed by ID after a workload switches its storage preference.
+    shared_run = REPO / "runs" / run_id
+    reuse_shared = args.run_root is None and args.run_id and (shared_run / "start-contract.json").is_file()
+    run_dir = shared_run if reuse_shared else run_root(args.run_root, manifest, REPO) / run_id
     prior_contract = load(run_dir / "start-contract.json", {})
     policy = args.policy or (prior_contract.get("policy", "legacy") if prior_contract else "adaptive")
     if args.up_to_iterations is not None and policy != "adaptive":
@@ -99,7 +101,7 @@ def run(argv: list[str]) -> dict:
         # A new policy default/output adapter must never rewrite a resumed plan.
         if args.policy and args.policy != prior_contract.get("policy", "legacy"):
             raise ValueError("an existing run retains its original policy; use a new run id")
-        plan, run_dir, variables = read_plan(run_dir / "experiment-plan.json")
+        plan, run_dir, variables = read_plan(run_dir / "experiment-plan.json", execute=True)
         from acquisition_cost import event
         try:
             from resource_meter import measure
@@ -110,13 +112,16 @@ def run(argv: list[str]) -> dict:
         from objective_acquisition import initialize
         initialize(plan, run_dir, state, args)
         return initialized_response(plan, state, run_id, run_dir)
-    # 2. Resolve tools once and generate the controller-owned plans.
     found = tools((manifest.get("profiling") or {}).get("tool_paths"))
-    facts = gpu_facts(found, (manifest.get("env") or {}).get("CUDAHOSTCXX"))
+    binding = slurm_cuda_binding(manifest, found["nvidia-smi"]) if policy == "adaptive" else None
+    facts = gpu_facts(found, (manifest.get("env") or {}).get("CUDAHOSTCXX"), (binding or {}).get("uuid"))
     resolved = substitute(manifest, facts | {"nvcc": found["nvcc"]})
     preflight_plan = preflight(run_id, run_dir, source, found)
     plan = experiment(resolved, run_id, run_dir, baseline, found,
                       args.iterations, args.repairs, policy=policy)
+    if binding:
+        plan["cuda_binding"] = binding
+        plan["env"]["CUDA_VISIBLE_DEVICES"] = binding["uuid"]
     if args.objective:
         plan["selection_objective"] = (plan.get("selection_objective") or {}) | {"scope":args.objective}
     if policy == "adaptive":
@@ -149,8 +154,7 @@ def run(argv: list[str]) -> dict:
           "manifest": str(manifest_path) if manifest_path else None,
           "source": str(source), "iterations": args.iterations,
           "repairs": args.repairs, "policy": policy})
-    # 3. Build, validate, profile, reduce, and locate bounded source ranges.
-    plan, run_dir, variables = read_plan(run_dir / "experiment-plan.json")
+    plan, run_dir, variables = read_plan(run_dir / "experiment-plan.json", execute=True)
     from acquisition_cost import event
     try:
         from resource_meter import measure
@@ -158,16 +162,18 @@ def run(argv: list[str]) -> dict:
             state, _ = ensure_initialized(plan, run_dir, variables)
     finally:
         event(run_dir, "initialize", time.perf_counter() - started)
-    # 4. Expose compact evidence paths; detailed profiler output remains under raw/.
     from objective_acquisition import initialize
     initialize(plan, run_dir, state, args)
     return initialized_response(plan, state, run_id, run_dir)
 
 
 def initialized_response(plan: dict, state: dict, run_id: str, run_dir: Path) -> dict:
+    from action_matrix import startup
     from cupti_evidence import baseline as event_baseline
     from evidence_presentation import baseline_packet
     from selection_objective import notice
+    from edit_direction import compare
+    from startup_provenance import visibility
     ranking = notice(state)
     metric = plan.get("metric")
     if not ranking and metric:
@@ -176,9 +182,12 @@ def initialized_response(plan: dict, state: dict, run_id: str, run_dir: Path) ->
                                  "metric": metric.get("name"), "unit": metric.get("unit"),
                                  "direction": metric.get("direction"), "baseline": sample.get("metric")}}
     return {"status": "initialized", "run_id": run_id, **ranking,
+            **startup(plan, run_dir, state),
+            **({"gpu_visibility": binding} if (binding := visibility(run_dir)) else {}),
             **event_baseline(plan, run_dir, baseline_packet(run_dir, state)),
-            **({"build_guidance": plan["question"]} if plan.get("question")
-               and (plan.get("env") or {}).get("HPCPERF_KRIPKE_CMAKE_CACHE") else {}),
+            **({"edit_comparison": comparison} if (comparison := compare(plan, run_dir, state, "baseline", initial=True)) else {}),
+            **({"build_guidance": plan["question"]}
+               if "--group build-fanout" in (plan.get("question") or "") else {}),
             "controller": display(run_dir / "experiment-plan.json"),
             "profile": display(run_dir / "agent-brief.txt"),
             "source": display(run_dir / "source-targets.json"),

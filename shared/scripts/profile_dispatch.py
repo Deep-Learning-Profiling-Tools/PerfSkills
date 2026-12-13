@@ -81,9 +81,10 @@ def dispatch(plan, run, candidate_id, row, parent_id, baseline_kernel_profile,
     # Select the evidence surface independently of sampling. Do not replay NCU
     # as a side effect of asking for a timeline, or capture a timeline for counters.
     plan = dict(plan)
-    if limited(plan):
+    needs = (acquisition or {}).get("needs") or []
+    if limited(plan) or (tool == "kernel" and "gpu-source-line" in needs):
         plan["kernel_profile"] = dict(plan.get("kernel_profile") or {}) | {
-            "bounded_question": not force_ncu, "evidence_needs": (acquisition or {}).get("needs") or []}
+            "bounded_question": not force_ncu, "evidence_needs": needs}
     target = (acquisition or {}).get("target_regex")
     if target and target != (plan.get("kernel_profile") or {}).get("variant_kernel_regex"):
         plan["kernel_profile"] = dict(plan.get("kernel_profile") or {}) | {"variant_kernel_regex": target}

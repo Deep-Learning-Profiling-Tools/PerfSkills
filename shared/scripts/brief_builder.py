@@ -17,9 +17,10 @@ from brief_facts import (
     timeline_shape,
 )
 from brief_render import render
+from brief_results import last_screen, measured
+from selection_objective import kernel_mode
 from brief_source_refs import source_references
 from kernel_evidence import agent_ncu, attach_advice
-from terminal_view import terminal_ncu
 from brief_current import current_evidence
 
 PROTOCOL = "profileweaver.agent-brief/v1"
@@ -40,20 +41,8 @@ def build(run: Path, phase="auto", max_tokens=DEFAULT_MAX_TOKENS):
     baseline_quality = load(run / "baseline-timing.json", {}).get("qualification", {})
     iterations = load(run / "iterations.json", [])
     campaign = load(run / "campaign-result.json", {})
-    state_iterations = []
-    for index, item in enumerate((state.get("candidates") or {}).values(), 1):
-        result = item.get("result") or {}
-        if not result:
-            continue
-        metric = result.get("metric") or {}
-        state_iterations.append({
-            "iteration": index, "optimization": item.get("description") or item.get("id"),
-            "mechanism": item.get("mechanism"),
-            "result": {"primary": {"median": metric.get("median"),
-                                    "unit": (request.get("metric") or {}).get("unit"),
-                                    "improvement": (result.get("improvement") or {}).get("point")}},
-        })
-    if state_iterations:
+    state_iterations = measured(state, request)
+    if state_iterations or kernel_mode(state) or state.get("candidates"):
         iterations = state_iterations
     if not isinstance(iterations, list):
         iterations = []
@@ -79,24 +68,7 @@ def build(run: Path, phase="auto", max_tokens=DEFAULT_MAX_TOKENS):
     if ncu:
         ncu = attach_advice(ncu, ncu.get("hotspot_fraction"), dict(history),
                             (state.get("best") or {}).get("improvement"), advice_features)
-    latest = []
-    last_batch = (state.get("batches") or [{}])[-1]
-    baseline_ns = (((state.get("kernel_profiles") or {}).get("baseline") or {})
-                   .get("duration_ns"))
-    for candidate_id in (last_batch.get("candidates") or [])[:3]:
-        item = (state.get("candidates") or {}).get(candidate_id) or {}
-        result = item.get("result") or {}
-        kernel = (item.get("profile") or {}).get("ncu") or {}
-        duration = kernel.get("duration_ns")
-        latest.append({
-            "id": candidate_id,
-            "roi_speedup": (result.get("improvement") or {}).get("point"),
-            "roi_ci95": (result.get("improvement") or {}).get("ci95"),
-            "correct": (result.get("correctness") or {}).get("passed"),
-            "mechanism_kernel_speedup": (baseline_ns / duration
-                                         if baseline_ns and duration else None),
-            "ncu": terminal_ncu(kernel),
-        })
+    latest, last_batch = last_screen(state, request)
     # GPA families and measured counters remain in the packet; generated mechanisms and
     # opportunity rankings stay backend-only so they cannot anchor the agent.
     frontier = []
@@ -110,7 +82,7 @@ def build(run: Path, phase="auto", max_tokens=DEFAULT_MAX_TOKENS):
     failed_gates = [name for name, value in gates.items()
                     if (isinstance(value, dict) and not value.get("passed")) or value is False]
     best = None
-    campaign_direction = (campaign.get("metric") or {}).get("direction", "lower")
+    campaign_direction = "lower" if kernel_mode(state) else (campaign.get("metric") or {}).get("direction", "lower")
     for item in iterations:
         result = item.get("result") or {}
         primary = result.get("primary") or {}

@@ -28,6 +28,11 @@ def describe(plan, state, cid):
         earlier = list(state.get("candidates", {}))
         earlier = earlier[:earlier.index(cid)] if cid in earlier else []
         before = max([1.] + [value for key in earlier if (value := ratio(state, key)) is not None])
+    retained = (state.get("best") or {}).get("id", "baseline")
+    if plan.get("sampling", {}).get("measurement_policy") == "single-or-two-v3":
+        before = max(1., before)
+        if (ratio(state, retained) or 1.) < 1.:
+            retained = "baseline"
     value, parent = ratio(state, cid), ratio(state, meta.get("parent"))
     margin = max(0., plan.get("sampling", {}).get("practical_threshold", 1.02) - 1.)
     correct = (row.get("correctness") or {}).get("passed")
@@ -36,7 +41,7 @@ def describe(plan, state, cid):
               "provisional" if quality in {"unstable", "invalid", "resolution-limited"} else
               "regression" if value < before / (1 + margin) else
               "observed-improvement" if value > before * (1 + margin) else "no-clear-change")
-    return {"status": status, "retained": (state.get("best") or {}).get("id", "baseline"),
+    return {"status": status, "retained": retained,
             "baseline_speedup": value, "parent_speedup": value / parent if value and parent else None,
             "incumbent_speedup": value / before if value and before else None,
             "significance": "not-established" if row.get("confidence") != "independent-final-pairs" else "see-final-gates"}

@@ -21,6 +21,16 @@ def prepare(view, cid):
         roi.pop(key, None)
     if not roi.get("timing_disagreement"):
         roi.pop("timing_disagreement", None)
+    decision = result.get("decision") or {}
+    hint = decision.get("next_trial") or {}
+    if hint.get("action") == "inspect-phase" and hint.get("phase") and hint.get("parent"):
+        from source_focus import source_command
+        hint["inspect"] = source_command("phase", hint["phase"], hint["parent"])
+    if change := decision.get("phase_change"):
+        (decision.get("phase_timing_s") or {}).pop(change["phase"], None)
+        if (hint.get("phase") == change["phase"] and hint.get("parent") == change["parent"]
+                and hint.get("phase_s") == change["parent_s"]):
+            hint.pop("phase_s")
     for key in ("scope",):
         scope = result.get("observations", {}).get(key)
         if isinstance(scope, dict):

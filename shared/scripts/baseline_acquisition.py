@@ -40,7 +40,8 @@ def acquire(plan, run, workspace, profile, sources, raw, stages):
         from native_profiler import capture
         capsule = capture(plan, run, "baseline", workspace, selected, validated=True)
     if capsule:
-        disposition["attempts"].append({k: capsule.get(k) for k in ("surface", "status", "reason", "spent_s", "scope")})
+        disposition["attempts"].append({k: capsule.get(k) for k in
+                                        ("surface", "status", "reason", "spent_s", "scope", "observed_capabilities")})
         # This component belongs to initialize's inclusive cost; do not double count.
         if capsule.get("status") == "complete":
             shutil.copy2(capsule["profile_artifact"], profile)

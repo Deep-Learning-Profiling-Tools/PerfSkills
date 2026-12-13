@@ -58,6 +58,9 @@ def complete(plan, run, state, cid, view, source_path, targets, *, timeline=None
     elif targets:
         source.pop("slice", None)
         source["target"] = targets[0].get("id")
+    if (not match and obs.get("target") and any(item.get("hotspot") == obs["target"]
+            for item in load(source_path, {}).get("unresolved", []))):
+        source["unresolved_hotspot"] = obs["target"]
     source["inspect"] = {"candidate": cid}
     if source.get("target"):
         source["inspect"]["target"] = source["target"]
@@ -73,10 +76,41 @@ def complete(plan, run, state, cid, view, source_path, targets, *, timeline=None
     phases = [] if kernel_mode(state) else application_phases(run, plan, sample_for(run, state, cid))
     if phases:
         decision["phase_timing_s"] = {phase["phase"]: round(phase["seconds"], 6) for phase in phases}
-    from edit_tiers import next_trial
+    if cid == "baseline":
+        view["decision"] = decision
+        return
+    from edit_tiers import LINEAGE_POLICY, next_trial
+    from edit_followup import boundary
+    decision.update(boundary(plan, state, cid, decision))
     hint = next_trial(plan, run, state, cid, decision)
+    runtime = (plan.get("profiling") or {}).get("skill_runtime") or {}
+    from edit_leverage import enabled as leverage
+    if leverage(plan) and timed_profile and not phases and not kernel_mode(state):
+        from region_leverage import cost_boundary
+        if decision.get("retained") == cid and decision["status"] in {"observed-improvement", "no-clear-change"}:
+            decision.update(cost_boundary(plan, timed_profile, targets))
+        from roi_screen_feedback import regression
+        if feedback := regression(plan, run, state, cid, decision, timed_profile):
+            decision["roi_regression"] = feedback
+            if hint.get("action") in {"try-tier", "compare-edit-scopes"}:
+                hint = {}
+    if runtime.get("edit_policy") == LINEAGE_POLICY:
+        from edit_direction import other_phase_change
+        if not hint.get("phase_delta_s_vs_parent") and (phase_change := other_phase_change(plan, run, state, cid, phases)):
+            decision["phase_change"] = phase_change
+    from retained_work import outside_choice
+    choice = outside_choice(plan, run, state, cid, decision, hint)
+    if choice:
+        decision["scope_choice"] = choice
+    if not choice and (not hint or runtime.get("edit_policy") != LINEAGE_POLICY):
+        from edit_direction import next_comparison
+        if comparison := next_comparison(plan, run, state, cid, decision, phases):
+            decision["edit_comparison"] = comparison
     if hint:
-        if (decision.get("status") == "regression" and (meta.get("trial") or {}).get("tier") == "dataflow"
+        if decision.get("followup_cut_pct_to_lead") and hint.get("parent") != cid:
+            hint["also_compare_continuation_from"] = cid
+        if (runtime.get("edit_policy") != LINEAGE_POLICY and decision.get("status") == "regression"
+                and (meta.get("trial") or {}).get("tier") == "dataflow"
                 and (view.get("acquisition") or {}).get("action") == "compare-source-hypotheses"):
             hint["compare"] = "changed-kernel-and-other-kernel-durations"
         decision["next_trial"] = hint

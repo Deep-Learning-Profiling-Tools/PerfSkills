@@ -1,14 +1,16 @@
 """Expose source evidence for an explicitly requested measured phase."""
 
+import hashlib
+import json
 import re
 from itertools import islice
 from pathlib import Path
 
+from application_phases import sample_for
 from brief_facts import token_counter
 from experiment_support import REPO, load
-from phase_opportunity import current
+from phase_opportunity import application_phase, current
 from phase_trace import predecessors
-from performance_models import removal_ceiling
 from source_inspect import index_path
 from source_scan import locate_call_site, matching_backend, source_files
 
@@ -33,15 +35,50 @@ def _window(path, lines, index, relation, before=20, after=13):
             "relation": relation, "text": "\n".join(lines[low:high])}
 
 
-def inspect(run, plan, cid, target=None):
+def _envelope_sites(files, marker, label):
+    """Show the preparatory and trailing code next to the timer boundaries."""
+    end = {"START": "STOP", "BEGIN": "END"}.get(marker.split("_")[-1])
+    if not end:
+        return {}
+    stop = marker.rsplit("_", 1)[0] + "_" + end
+    def timer(symbol):
+        return re.compile(r"\b" + re.escape(symbol) + r"\s*\([^;\n]*\b" + label + r"\b")
+    begins = list(islice(_match(files, timer(marker)), 2))
+    if len(begins) != 1:
+        return {}
+    path, _, start = begins[0]
+    ends = list(islice(_match([path], timer(stop)), 2))
+    if len(ends) != 1 or ends[0][2] <= start:
+        return {}
+    return {"source": _window(*begins[0], "before-timer-start", before=24, after=1),
+            "additional_sites": [_window(*ends[0], "after-timer-stop", before=0, after=24)]}
+
+
+def inspect(run, plan, cid, target=None, known=None):
+    result = _inspect(run, plan, cid, target)
+    windows = [result[key] for key in ("source", "host_source") if key in result]
+    windows.extend(result.get("additional_sites", []))
+    if windows:
+        text = json.dumps([window["text"] for window in windows]).encode()
+        content_id = hashlib.sha256(text).hexdigest()[:16]
+        result["content_id"] = content_id
+        if known == content_id:
+            for window in windows:
+                window.pop("text")
+            result["unchanged"] = True
+    return result
+
+
+def _inspect(run, plan, cid, target):
     state = load(run / "experiment-state.json", {})
     cid = cid or "baseline"
-    opportunity = current(run, plan, state, cid)
     if target:
-        selected = next((row for row in opportunity.get("related_timers", []) if row["phase"] == target), None)
-        if selected is None:
+        opportunity = application_phase(run, plan, sample_for(run, state, cid), target)
+        if opportunity is None:
             raise ValueError("unknown measured application phase: " + target)
-        opportunity = opportunity | selected | {"amdahl_removal_ceiling": removal_ceiling(selected["share"])}
+        opportunity["snapshot"] = cid
+    else:
+        opportunity = current(run, plan, state, cid)
     result = {"snapshot": cid, "opportunity": opportunity}
     kind = opportunity.get("kind")
     host = opportunity.get("host_runtime") or (opportunity if kind == "repeated-operations" else None)
@@ -70,8 +107,11 @@ def inspect(run, plan, cid, target=None):
         label = re.escape(opportunity["phase"])
         marker = opportunity.get("marker")
         if marker:
-            pattern = re.compile(r"\b" + re.escape(marker) + r"\s*\([^;\n]*\b" + label + r"\b")
             files = matching_backend(list(source_files([workspace])), {"tool": {"name": "nsight-systems"}})
+            if (plan.get("metric") or {}).get("phase_envelope") == opportunity.get("timer", opportunity["phase"]):
+                if boundaries := _envelope_sites(files, marker, label):
+                    return result | boundaries
+            pattern = re.compile(r"\b" + re.escape(marker) + r"\s*\([^;\n]*\b" + label + r"\b")
             sites = [_window(*match, "application-timer-marker", before=4, after=34)
                      for match in islice(_match(files, pattern), 2)]
             return result | ({"source": sites[0], "additional_sites": sites[1:]} if sites else

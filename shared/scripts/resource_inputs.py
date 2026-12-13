@@ -40,6 +40,7 @@ def energy(config):
 def token_usage(run, total):
     """Cumulative campaign totals. Associate deltas only with isolated evidence commands."""
     from resource_meter import ledger
+    from action_cost_model import record_client_window
     if type(total) is not int or total < 0:
         raise ValueError("session tokens must be a nonnegative cumulative count")
     rows = ledger(run)
@@ -54,6 +55,7 @@ def token_usage(run, total):
                 samples = usage.setdefault("evidence_interval_tokens", {}).setdefault(providers.pop(), [])
                 samples.append(total - usage["session_tokens"])
                 del samples[:-16]
+        record_client_window(run, usage, total)
         usage.update(session_tokens=total, source="client-reported-campaign-total", position=len(rows))
     return {"session_tokens": total}
 

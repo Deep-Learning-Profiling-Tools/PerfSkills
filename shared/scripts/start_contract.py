@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import re
 import shutil
 from pathlib import Path
 
 from experiment_support import REPO
 from adaptive_policy import configure, bounded_executions
+from kernel_identity import capture_regex
 
 
 AUTO_KERNEL = "__PROFILEWEAVER_AUTO_KERNEL__"
@@ -172,8 +172,12 @@ def experiment(manifest: dict, run_id: str, run: Path, baseline: Path,
         plan["kernel_profile"].pop("timeout_s", None)
         if profiling.get("acquisition_budget_s") is not None:
             plan["profiling"]["acquisition_budget_s"] = profiling["acquisition_budget_s"]
-        plan["profiling"]["skill_runtime"] = {"enabled": True, "decision_policy": "budgeted-lookahead-v3",
-                                              "edit_policy": "phase-tier-v1"} | (profiling.get("skill_runtime") or {})
+        from edit_tiers import LINEAGE_POLICY
+        plan["profiling"]["skill_runtime"] = {
+            "enabled": True, "decision_policy": "budgeted-lookahead-v3", "edit_policy": LINEAGE_POLICY,
+            "proposal_ranking": "leverage-v1", "information_policy": "decision-information-v1",
+            "decision_value": True, "binary_audit": True, "reuse_prepared_context": True,
+        } | (profiling.get("skill_runtime") or {})
         plan["profiling"]["baseline_needs"] = profiling.get("baseline_needs", ["gpu-hotspot"])
         plan["kernel_profile"]["baseline_acquisition"] = "on-demand"
         plan["profiling"]["tool_paths"].update(profiling.get("tool_paths") or {})
@@ -193,4 +197,4 @@ def selected_kernel(profile: dict) -> str:
                     if item.get("kind") == "gpu-kernel"), None)
     if not hotspot or not hotspot.get("name"):
         raise ValueError("NSYS baseline did not identify a GPU kernel")
-    return "^" + re.escape(hotspot["name"]) + "$"
+    return capture_regex(hotspot["name"], {})

@@ -8,8 +8,9 @@ import subprocess
 import time
 from pathlib import Path
 
-from experiment_support import expand, load, resolve, sha256, write
+from experiment_support import load, sha256, write
 from acquisition_limits import remaining
+from device_images import paths
 
 
 def parse_resources(text: str) -> list[dict]:
@@ -28,32 +29,27 @@ def parse_resources(text: str) -> list[dict]:
     return rows
 
 
+def _anchor_digest(path: Path) -> str | None:
+    try:
+        return sha256(path)
+    except FileNotFoundError:
+        return None
+
+
 def collect(plan: dict, run: Path, workspace: Path, candidate_id: str,
             parent_id: str = "baseline") -> dict:
     output = run / "compiler" / f"{candidate_id}.json"
-    values = {"workspace": str(workspace), "run_dir": str(run),
-              "run_id": plan["run_id"], "id": candidate_id}
-    execution = plan["execution"]
-    paths = [execution["command"][0], *(plan.get("kernel_profile") or {}).get("fingerprint_inputs", [])]
-    binary = None
-    for value in paths:
-        expanded = Path(expand(value, values))
-        path = (expanded if expanded.is_absolute() else
-                resolve(execution.get("cwd", "{workspace}"), values) / expanded)
-        if path.is_file():
-            with path.open("rb") as stream:
-                if stream.read(4) == b"\x7fELF":
-                    binary = path
-                    break
+    images = paths(plan, run, workspace, candidate_id)
+    binary = images[0] if len(images) == 1 else None
     tool = shutil.which("cuobjdump")
     if not tool or binary is None:
         return {"status": "unavailable", "reason": "cuobjdump-or-cuda-binary-missing", "spent_s": 0}
     digest = sha256(binary)
-    anchors = ({"baseline": sha256(run / "compiler/baseline.json"),
-                "parent": sha256(run / "compiler" / f"{parent_id}.json")}
+    anchors = ({"baseline": _anchor_digest(run / "compiler/baseline.json"),
+                "parent": _anchor_digest(run / "compiler" / f"{parent_id}.json")}
                if candidate_id != "baseline" else {})
     cached = load(output, {})
-    if (cached.get("binary_sha256") == digest and cached.get("normalization_revision") == 2 and cached.get("status") == "complete"
+    if (cached.get("binary_sha256") == digest and cached.get("normalization_revision") == 3 and cached.get("status") == "complete"
             and cached.get("anchors") == anchors):
         return cached | {"spent_s": 0, "cache": "hit"}
     raw = run / "raw/compiler"
@@ -71,8 +67,15 @@ def collect(plan: dict, run: Path, workspace: Path, candidate_id: str,
     pattern = ((plan.get("kernel_profile") or {}).get("variant_kernel_regex") or "")
     demangler = shutil.which("c++filt")
     if rows and demangler:
+        names = []
+        for row in rows:
+            symbol = row["symbol"]
+            # NVCC can prefix an Itanium symbol with a per-build static-link name.
+            if symbol.startswith("__nv_static_") and (offset := symbol.find("__Z")) >= 0:
+                symbol = symbol[offset + 1:]
+            names.append(symbol)
         try:
-            demangled = subprocess.run([demangler], input="\n".join(x["symbol"] for x in rows),
+            demangled = subprocess.run([demangler], input="\n".join(names),
                                        text=True, capture_output=True, timeout=remaining(5))
             for row, name in zip(rows, demangled.stdout.splitlines()):
                 row["name"] = name
@@ -93,7 +96,7 @@ def collect(plan: dict, run: Path, workspace: Path, candidate_id: str,
                 ("registers", "local_bytes", "stack_bytes", "shared_bytes")
                 if k in row and k in before}})
     result = {"status": "complete" if rows else "unavailable", "tool": "cuobjdump",
-              "normalization_revision": 2,
+              "normalization_revision": 3,
               "binary_sha256": digest, "spent_s": time.perf_counter() - started,
               "anchors": anchors,
               "kernels": selected, "all_kernels": rows, "delta_baseline": delta,
@@ -121,3 +124,17 @@ def for_target(resources: dict, name: str | None) -> dict:
     return resources | {"kernels": rows, "active_target": name if rows else None, "identity_match": identity,
                          "delta_baseline": [x for x in resources.get("delta_baseline", []) if x["symbol"] in symbols],
                          "delta_parent": [x for x in resources.get("delta_parent", []) if x["symbol"] in symbols]}
+
+
+def screen_resources(run, state, cid, capsule, name, anchor, acquired):
+    """Use a previous name only to query this candidate's compiler inventory."""
+    inventory = capsule.get("static") or load(run / "compiler" / (cid + ".json"), {}) or {}
+    if acquired or name or anchor:
+        return for_target(inventory, name or (anchor or {}).get("name"))
+    meta = (state.get("candidates") or {}).get(cid) or {}
+    if not meta.get("kernel_selector"):
+        reference = (state.get("baseline_activity") or {}).get("kernel")
+        matched = for_target(inventory, reference)
+        if matched.get("identity_match") == "exact" and len(matched["kernels"]) == 1:
+            return matched
+    return for_target(inventory, None)

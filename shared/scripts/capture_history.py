@@ -80,21 +80,37 @@ def captures(run, candidate, identity=None):
             yield load(path, {}), path
 
 
-def reuse(run, candidate, identity, binding_key, needs, provider, target, need_roi):
+def _timing_signature(name):
+    return "".join((name or "").replace("<unnamed>", "(anonymous namespace)").split())
+
+
+def reuse(run, candidate, identity, binding_key, needs, provider, target, need_roi, *, timing_profile=None):
     """Reuse only observed facts on this measured binary, target and environment."""
     from kernel_evidence import compact_ncu
     from kernel_identity import same_target
     resources = load(run / "compiler" / (candidate+".json"), {})
     required = {"gpu-hotspot" if need == "gpu-kernel-time" else need for need in needs}
+    timing_sha256 = sha256(timing_profile) if timing_profile else None
     for entry, path in records(run, candidate, identity):
         if (entry.get("binding") != binding_key or (provider and entry.get("provider") != provider)
                 or not required.issubset(entry.get("capabilities") or [])):
             continue
         timing = required <= {"gpu-hotspot", "roi-attribution", "transfer", "launch-overhead", "sync"}
-        if (timing and need_roi and not roi_scope(entry.get("scope"))) or (
-                not timing and (not target or not same_target(resources,target,entry.get("target")))):
-            continue
         profile = load(path, {})
+        scope = profile.get("scope") or {}
+        observed_target = entry.get("target")
+        signature = _timing_signature(target)
+        same_signature = timing_sha256 and (signature == _timing_signature(observed_target) or
+                            hashlib.sha256(signature.encode()).hexdigest() == scope.get("timing_target_sha256"))
+        if (timing and need_roi and not roi_scope(entry.get("scope"))) or (
+                not timing and (not target or not (same_signature or same_target(resources, target, observed_target)))):
+            continue
+        if timing_sha256:
+            if scope.get("timing_profile_sha256") != timing_sha256:
+                continue
+            if any(row.get("amdahl_ceiling") is None and 0 < (row.get("pct_of_wall") or 0) < 100
+                   for row in profile.get("hotspots", []) if (row.get("metrics") or {}).get("ncu")):
+                continue
         return entry["summary"] | {"id": candidate, "status": "complete", "cache": "hit",
                 "profile_artifact": str(path), "scope": profile.get("scope"), "ncu": compact_ncu(profile),
                 "acquisition": {"provider": entry["provider"], "needs": needs, "reason": "snapshot-evidence-reused"}}
@@ -106,15 +122,37 @@ def has_activity(profile, need_roi):
             not (profile.get("kernel_diagnostics") or {}).get("kernels"))
 
 
-def timing_capture(run, candidate, entry, need_roi, binding_key=None):
+def measures_kernel(profile, target, need_roi):
+    if (not target or (profile.get("tool") or {}).get("name") not in
+            {"cupti-activity", "nsight-systems", "NVIDIA Nsight Systems"}
+            or (need_roi and not roi_scope(profile.get("scope")))):
+        return False
+    symbol = _timing_signature(target)
+    return sum(_timing_signature(row.get("name")) == symbol
+               and 0 < (row.get("pct_of_wall") or 0) <= 100 and (row.get("self_time_s") or 0) > 0
+               for row in profile.get("hotspots", [])) == 1
+
+
+def timing_capture(run, candidate, entry, need_roi, binding_key=None, *, target=None):
     identity = fingerprint(run, entry) if entry else None
+    fallback = None
     if identity:
         for item, path in records(run, candidate, identity):
             if binding_key and binding_key != item.get("binding"):
                 continue
             profile = load(path, {})
-            if has_activity(profile, need_roi):
+            if target is None:
+                if has_activity(profile, need_roi):
+                    return profile, path
+                continue
+            if profile.get("variant") != candidate or profile.get("phase") != "variant":
+                continue
+            if measures_kernel(profile, target, need_roi):
                 return profile, path
+            first = (profile.get("hotspots") or [{}])[0].get("name")
+            if fallback is None and measures_kernel(profile, first, need_roi):
+                fallback = profile, path
+    return fallback
 
 def known_capabilities(run, state, snapshot):
     from skill_experience import observed

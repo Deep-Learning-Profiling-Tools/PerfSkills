@@ -50,7 +50,8 @@ def evidence_fingerprint(plan: dict, run: Path, candidate_id: str,
         states = ([evidence_path_state(executable, workspace)] if local and executable.is_file()
                   else [{"path": "declared-source", "state": "source-tree",
                          "files": source_state(workspace, plan["source"]["fingerprint_globs"])}])
-    material = {"normalization_revision": 2, "inputs": states, "kernel": kernel_pattern(plan, "variant"),
+    revision = 3 if "gpu-source-line" in (config.get("evidence_needs") or []) else 2
+    material = {"normalization_revision": revision, "inputs": states, "kernel": kernel_pattern(plan, "variant"),
                 "sections": ncu_sections(config, "variant", diagnostic=diagnostic)}
     if config.get("kernel_name_base") == "mangled":
         material["kernel_name_base"] = "mangled"

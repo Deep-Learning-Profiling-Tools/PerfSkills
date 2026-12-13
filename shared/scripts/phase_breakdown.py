@@ -176,7 +176,8 @@ def inspect(run, plan, cid, phase, *, extra_trace=None):
     if best:
         _, rows, trace, nsys, present = best
         _source_links(run, state, cid, rows)
-        basis = "inclusive NVTX host durations"
+        rows.sort(key=lambda row: row["inclusive_s"], reverse=True)
+        basis = "profiled inclusive NVTX host durations"
         if nsys:
             basis += " with same-process CUDA copy and same-thread MPI overlap"
         return base | {"status": "complete" if present == set(names) else "partial",

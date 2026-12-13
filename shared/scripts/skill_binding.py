@@ -59,6 +59,13 @@ def binding(plan):
                      "phase_opportunity", "timeline_summary", "application_phases",
                      "compiler_cache"):
             implementation[name] = hashlib.sha256((REPO / "shared/scripts" / (name + ".py")).read_bytes()).hexdigest()
+    if runtime.get("proposal_ranking") or runtime.get("information_policy"):
+        for name in ("action_cost_model", "action_matrix", "action_value", "baseline_acquisition",
+                     "edit_decision", "edit_direction", "edit_followup", "edit_forecast", "edit_leverage",
+                     "edit_probe", "edit_tiers", "probe_information", "probe_quotes", "region_leverage",
+                     "tier_comparison", "source_definition", "source_focus", "source_links", "source_jit", "source_phase_links",
+                     "device_images", "compiler_evidence", "assembly_calls", "assembly_evidence", "sass_listing"):
+            implementation[name] = hashlib.sha256((REPO / "shared/scripts" / (name + ".py")).read_bytes()).hexdigest()
     observed = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in (run / "raw/preflight").glob("*.stdout.txt")
                 if p.name in {"compiler.stdout.txt", "device.stdout.txt", "ncu-version.stdout.txt", "nsys-version.stdout.txt"}}

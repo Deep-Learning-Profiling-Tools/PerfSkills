@@ -14,7 +14,7 @@ from source_dataflow import (
     memcpy_peer_symbol,
     same_range,
 )
-from source_scan import locate_symbol
+from source_scan import locate_symbols
 
 IGNORED_CALLS = {
     "if", "for", "while", "switch", "return", "sizeof", "min", "max", "printf",
@@ -28,7 +28,7 @@ def _symbols(lines: list[str], self_symbol: str | None = None) -> tuple[list[str
     """Collect a small lexical call and data-reference frontier."""
     text = code_only("\n".join(lines))
     calls = []
-    for name in re.findall(r"(?<!@)\b([A-Za-z_]\w*)\s*\(", text):
+    for name in re.findall(r"(?<!@)\b([A-Za-z_]\w*)\s*(?:<<<[^;]+?>>>\s*)?\(", text):
         if name not in IGNORED_CALLS and name != self_symbol and name not in calls:
             calls.append(name)
     indexed = []
@@ -129,11 +129,13 @@ def append_dependencies(targets: list[dict], files: list[Path], slices: Path, re
         children = []
         if level < depth - 1:
             resolved = []
-            for symbol in calls:
-                if symbol in seen:
-                    continue
-                found = locate_symbol(symbol, files, min(max_lines, 120), context)
-                if found and not same_range(found, parent, repo):
+            # A window can end at the signature of the very next function.
+            # Count that callee as covered only when its body was emitted.
+            matches = locate_symbols([s for s in calls if s not in seen], files, min(max_lines, 120), context)
+            for symbol, found in matches.items():
+                extends = (found["method"].startswith("function") and
+                           found["end"] - context > source.get("end_line", 0))
+                if extends or not same_range(found, parent, repo):
                     resolved.append((_callee_rank(found), symbol, found))
             for _, symbol, found in sorted(resolved, reverse=True)[:2 if level == 0 else 1]:
                 if added >= maximum:

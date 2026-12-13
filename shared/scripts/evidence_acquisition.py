@@ -86,6 +86,19 @@ def _acquire(plan, run, state, baseline, candidate="current", needs=None, provid
     identity = fingerprint(run, entry) if key and meta else state.get("contract_sha256")
     wanted = needs or (acquisition or {}).get("needs")
     selected_provider = provider or (acquisition or {}).get("provider")
+    timing = None
+    if target and "gpu-roofline" in (wanted or []):
+        from capture_history import measures_kernel, timing_capture
+        from evidence_scope import requires_roi
+        if meta:
+            timing = timing_capture(run, candidate, entry, requires_roi(plan), target=target)
+            if timing and not measures_kernel(timing[0], target, requires_roi(plan)):
+                target = timing[0]["hotspots"][0]["name"]
+        else:
+            path = run / "profile.baseline.json"
+            baseline_timing = load(path, {})
+            if measures_kernel(baseline_timing, target, requires_roi(plan)):
+                timing = baseline_timing, path
     if candidate == "baseline" and wanted:
         from baseline_reuse import timeline
         saved = timeline(plan, run, state, wanted, selected_provider)
@@ -96,7 +109,8 @@ def _acquire(plan, run, state, baseline, candidate="current", needs=None, provid
     if key and identity and wanted and (acquisition is None or acquisition.get("question_origin") == "policy"):
         from evidence_scope import requires_roi
         from cupti_evidence import build
-        saved = reuse(run, candidate, identity, key, wanted, selected_provider, target, requires_roi(plan))
+        saved = reuse(run, candidate, identity, key, wanted, selected_provider, target, requires_roi(plan),
+                      timing_profile=timing[1] if timing else None)
         if saved:
             return saved | {"agent_packet": build(plan, run, state, saved, row, evidence_only=True),
                             "new_benchmark_runs": 0}
@@ -110,12 +124,18 @@ def _acquire(plan, run, state, baseline, candidate="current", needs=None, provid
     resources = collect(plan, run, workspace, candidate, parent)
     decision.update({"target_name": target, "target_anchor": candidate,
                      **capture_selector(target, resources, decision.get("tool")),
-                     "target_scope": (anchor or {}).get("scope") or load(run / "profile.baseline.json", {}).get("scope")})
+                     "target_scope": (timing[0] if timing else anchor or {}).get("scope") or
+                     load(run / "profile.baseline.json", {}).get("scope")})
+    counter_plan = plan
+    if timing and decision.get("tool") == "kernel":
+        config = (plan.get("kernel_profile") or {}) | {"timing_profile": str(timing[1])}
+        if decision.get("target_name_base") == "mangled":
+            config.update(timing_target=target, timing_filter=decision["target_regex"])
+        counter_plan = plan | {"kernel_profile": config}
     if candidate == "baseline" and decision.get("tool") == "kernel":
         from kernel_runner import run_kernel_profile
-        counter_plan = plan
-        if limited(plan):
-            counter_plan = plan | {"kernel_profile": (plan.get("kernel_profile") or {}) | {
+        if limited(plan) or "gpu-source-line" in (decision.get("needs") or []):
+            counter_plan = counter_plan | {"kernel_profile": (counter_plan.get("kernel_profile") or {}) | {
                 "bounded_question": True, "evidence_needs": decision.get("needs") or []}}
             if decision.get("target_regex"):
                 counter_plan["kernel_profile"].update({
@@ -127,9 +147,11 @@ def _acquire(plan, run, state, baseline, candidate="current", needs=None, provid
         state.setdefault("kernel_profiles", {})["baseline"] = ncu
         capsule = {"id": "baseline", "status": "complete", "ncu": ncu, "profile_artifact": ncu["artifact"]}
     else:
-        capsule = run_iteration_profile(plan, run, candidate, row, parent,
+        capsule = run_iteration_profile(counter_plan, run, candidate, row, parent,
             (state.get("kernel_profiles") or {}).get("baseline"), None, acquisition=decision)
     capsule.update({"acquisition": decision, "static": resources, "spent_s": time.perf_counter() - started})
+    from kernel_evidence import mark_source_answer
+    mark_source_answer(capsule, decision)
     record_collection_failure(state, candidate, capsule)
     if capsule.get("status") == "complete":
         if key:

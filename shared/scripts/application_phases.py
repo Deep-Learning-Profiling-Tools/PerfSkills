@@ -15,15 +15,19 @@ def _cumulative_table(lines, markers):
     """Read selected timers from a table with an explicit cumulative time unit."""
     rows = {}
     scale = None
+    width, total_column = 7, 3
     for line in lines:
         cells = line.split()
+        if cells == ["Timer", "Count", "Seconds"]:
+            scale, width, total_column = 1., 3, 2
         if len(cells) >= 6 and cells[:2] == ["Name", "number"]:
             units = [cell.lower() for cell in cells[2:6]]
             scale = {"microsecs": 1e-6, "millisecs": 1e-3, "seconds": 1.0}.get(units[0]) if len(set(units)) == 1 else None
-        if not scale or len(cells) != 7 or cells[0] not in markers or not cells[1].isdigit():
+            width, total_column = 7, 3
+        if not scale or len(cells) != width or cells[0] not in markers or not cells[1].isdigit():
             continue
         try:
-            time = float(cells[3]) * scale
+            time = float(cells[total_column]) * scale
         except ValueError:
             continue
         name = cells[0]
@@ -84,7 +88,7 @@ def compact_sample(row):
     if not sample.get("application_phases"):
         return {}
     return {"oracle": {"passed": True}, "wall_s": sample["wall_s"],
-            "application_phases": sample["application_phases"]}
+            "metric": sample["metric"], "application_phases": sample["application_phases"]}
 
 
 def sample_for(run, state, snapshot):

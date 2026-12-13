@@ -12,12 +12,34 @@ def _compact(value):
     return value
 
 
+def ncu_observations(ncu, needs):
+    from kernel_evidence import mapped_source
+    from terminal_view import terminal_ncu
+
+    counters = terminal_ncu(ncu, findings=True) or {}
+    counters.pop("artifact", None)
+    counters.pop("gpa_alternatives", None)
+    counters["classification_source"] = "NCU-derived-rules"
+    facts = {"counters": counters}
+    if "gpu-source-line" in needs:
+        if location := mapped_source(ncu.get("source_location") or {}):
+            facts["locations"] = [location]
+        elif instruction := ncu.get("source_hotspot"):
+            facts["source_instruction"] = {
+                k: instruction[k] for k in ("address", "instruction", "samples") if k in instruction}
+    return facts
+
+
 def reference_observations(capsule):
     """Forward the measured incumbent's evidence when the last edit was a regression."""
-    observations = (capsule.get("agent_packet") or {}).get("observations") or {}
+    packet = capsule.get("agent_packet") or {}
+    observations = packet.get("observations") or {}
     keep = ("target", "scope", "kernel_sum_ms", "kernel_time_s", "calls", "findings",
             "stalls", "locations", "contexts", "operations", "timeline")
     result = {k: observations[k] for k in keep if observations.get(k) is not None}
+    decision = packet.get("decision") or {}
+    if mix := decision.get("roi_ms_and_launches_by_target"):
+        result["roi_ms_and_launches_by_target"] = mix
     counters = observations.get("counters") or {}
     if counters:
         result["counters"] = {k: counters[k] for k in ("throughput_pct", "cache_hit_pct", "stall",
@@ -36,14 +58,19 @@ def emit_packet(run, candidate_id, view, profile, path, max_tokens, *, compact=F
     # findings/source, measurement status, provider identity, scope, and unknowns.
     removals = [("observations","counters",key) for key in
                 ("spent_s","evidence_s","metrics","reason","profile","classification_source")]
-    removals += [("decision", "next_trial"), ("acquisition", "opportunity"), ("acquisition", "cost_basis"),
+    hint = (agent.get("decision") or {}).get("next_trial") or {}
+    if hint and hint.get("action") in {None, "plan-edit"}:
+        removals.append(("decision", "next_trial"))
+    removals += [("acquisition", "opportunity"), ("acquisition", "cost_basis"),
                 ("observations", "operation_totals"),
                 ("observations", "operations"),
                 ("observations", "counters", "gpa_alternatives"),
                 ("observations", "counters", "roofline"), ("observations", "counters", "delta_base_pct"),
                 ("observations", "counters", "delta_parent_pct"), ("drilldown",),
                 ("observations", "counters", "comparison_scope"), ("observations", "counters", "reason"),
-                ("decision", "phase_timing_s")]
+                ("decision", "phase_timing_s"), ("decision", "edit_comparison", "captured_region_s"),
+                ("decision", "edit_comparison", "kernel_s"), ("decision", "roi_ms_and_launches_by_target"),
+                ("acquisition", "probe_quote")]
     def encoded():
         return json.dumps(agent, separators=(",", ":"), ensure_ascii=False)
     for keys in removals:

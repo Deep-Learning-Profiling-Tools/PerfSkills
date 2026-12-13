@@ -5,23 +5,21 @@ from __future__ import annotations
 
 from candidate_patch import readable, make_patch, numeric_only_patch
 
-import difflib
 import re
-import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 from experiment_report import refresh_brief
 from candidate_policy import seed_frontier
 from experiment_state import context, ensure_initialized, save_state
-from experiment_support import (REPO, candidate_dir, display, expand, source_files, write)
+from experiment_support import (REPO, candidate_dir, display, expand, load, source_files)
 from adaptive_policy import enabled
+from workspace_snapshot import publish_candidate, read_prepared_context
 
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 def prepare(plan: dict, run: Path, variables: dict[str, str], args) -> dict:
-    state, baseline = ensure_initialized(plan, run, variables)
+    state, baseline = read_prepared_context(plan, run, variables) or ensure_initialized(plan, run, variables)
     if state.get("early_stop") and args.id not in state.get("candidates", {}):
         raise ValueError("flexible campaign has closed: " + state["early_stop"])
     seed_frontier(state, run)
@@ -35,13 +33,16 @@ def prepare(plan: dict, run: Path, variables: dict[str, str], args) -> dict:
             parent_id = "baseline"
     if parent_id != "baseline" and parent_id not in state["candidates"]:
         raise ValueError(f"unknown parent candidate: {args.parent}")
-    # ProfileWeaver reports measured classifications; the agent owns candidate selection.
-    # Candidate metadata is supplied by the agent, never generated as a permission gate.
+    from edit_leverage import select, summary
+    choice = select(plan, run, state, parent_id, args)
+    probe = (choice.get("leverage") or {}).get("probe") or {}
+    if probe.get("action") in {"reuse", "observe"}:
+        return {"status": "evidence-recommended", "candidates": [], **summary(choice["leverage"])}
     root = candidate_dir(run, args.id)
     workspace = root / "source"
     metadata = {"id": args.id, "parent": parent_id, "mechanism": args.mechanism,
                 "description": args.description, "workspace": str(workspace),
-                "status": "prepared"}
+                "status": "prepared", **choice}
     from rewrite_evidence import proposal
     metadata.update(proposal(plan, run, state, parent_id, args))
     from edit_tiers import trial_metadata
@@ -50,37 +51,37 @@ def prepare(plan: dict, run: Path, variables: dict[str, str], args) -> dict:
     metadata.update(candidate_selector(state, parent_id, getattr(args, "target_kernel", None)))
     if workspace.exists():
         prior = state["candidates"].get(args.id)
-        if prior and all(prior.get(key) == metadata.get(key)
+        receipt = prior or load(root / "candidate.json", {})
+        if receipt and all(receipt.get(key) == metadata.get(key)
                          for key in ("parent", "mechanism", "description", "workspace",
-                                     "hypothesis", "kernel_selector", "trial")):
-            return {"status": "cached", "candidate": args.id, "workspace": display(workspace)}
+                                     "hypothesis", "kernel_selector", "trial", "leverage")):
+            if not prior:
+                state["candidates"][args.id] = receipt
+                save_state(run, state)
+                refresh_brief(plan, run, state)
+            return {"status": "cached", "candidate": args.id, "workspace": display(workspace),
+                    **summary(receipt.get("leverage"))}
         raise ValueError(f"candidate workspace already exists: {workspace}")
     parent = baseline if parent_id == "baseline" else Path(state["candidates"][parent_id]["workspace"])
-    ignore = shutil.ignore_patterns(*plan["source"].get("copy_ignore", []))
-    workspace.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(parent, workspace, ignore=ignore)
-    write(root / "candidate.json", metadata)
+    publish_candidate(parent, root, metadata, plan["source"].get("copy_ignore", []))
     state["candidates"][args.id] = metadata
     save_state(run, state)
     refresh_brief(plan, run, state)
     return {"status": "prepared", "candidate": args.id, "parent": parent_id,
-            "workspace": display(workspace)}
+            "workspace": display(workspace), **summary(metadata.get("leverage"))}
 
 
 def prepare_batch(plan: dict, run: Path, variables: dict[str, str], specs: list[str], *,
-                  because=None, consider=None, target_kernel=None, trial=None) -> dict:
+                  because=None, consider=None, target_kernel=None, trial=None, options=None, probe=None) -> dict:
     if len(specs) != 1:
         raise ValueError("prepare-batch requires exactly one --candidate; evaluate it before preparing the next")
-    fields = specs[0].split(":", 3)
-    if len(fields) < 3:
-        raise ValueError("candidate spec is ID:PARENT:MECHANISM[:DESCRIPTION]")
-    candidate_id, parent, mechanism = fields[:3]
-    description = fields[3] if len(fields) == 4 else mechanism
-    row = prepare(plan, run, variables, SimpleNamespace(
-        id=candidate_id, parent=parent, mechanism=mechanism, description=description,
-        because=because, consider=consider, target_kernel=target_kernel, trial=trial))
+    from edit_leverage import batch_args
+    row = prepare(plan, run, variables, batch_args(specs[0], options, trial=trial, because=because, probe=probe,
+                                                  consider=consider, target_kernel=target_kernel))
+    if row["status"] == "evidence-recommended":
+        return row
     return {"status": "prepared", "root": display(run / "candidates"),
-            "candidates": [row["candidate"]]}
+            "candidates": [row["candidate"]], **({"leverage": row["leverage"]} if "leverage" in row else {})}
 
 
 def item(plan: dict, workspace: Path, candidate_id: str, patch: Path | None,
@@ -158,7 +159,9 @@ def campaign_plan(plan: dict, run: Path, baseline: Path, state: dict,
             result["sampling"]["screen_warmup"] = count
             if reason:
                 result["sampling"]["warmup_decision"] = reason
-        result["sampling"]["incumbent_speedup"] = (state.get("best") or {}).get("improvement", 1.0)
+        incumbent = (state.get("best") or {}).get("improvement", 1.0)
+        result["sampling"]["incumbent_speedup"] = (max(1.0, incumbent or 1.0)
+            if result["sampling"].get("measurement_policy") == "single-or-two-v3" else incumbent)
         from statistics import median
         prior_baselines = [(m.get("result", {}).get("baseline_metric") or {}).get("median")
                            for m in state.get("candidates", {}).values() if m.get("result")]

@@ -45,9 +45,13 @@ def _closing(text, start, left, right):
     return None
 
 
-def _definitions(path, symbol):
+def document(path):
     text = path.read_text(errors="replace")
-    code = _LITERALS.sub(_mask, text)
+    return text, _LITERALS.sub(_mask, text)
+
+
+def _definitions(path, symbol, parsed=None):
+    text, code = parsed or document(path)
     qualified = r"\s*::\s*".join(map(re.escape, symbol.split("::")))
     for match in re.finditer(rf"\b{qualified}\s*\(", code):
         close = _closing(code, match.end() - 1, "(", ")")
@@ -65,14 +69,35 @@ def _definitions(path, symbol):
         yield path, text, code, start, opening, end
 
 
-def inspect(run, plan, snapshot, target, offset=0, known=None):
+def _structure(code):
+    loops, boundaries = 0, []
+    for match in re.finditer(r"\b(?:for|while)\s*\(", code):
+        loops += 1
+        end = _closing(code, match.end() - 1, "(", ")")
+        body = re.compile(r"\s*\{").match(code, end + 1) if end is not None else None
+        if body and (close := _closing(code, body.end() - 1, "{", "}")) is not None:
+            boundaries.extend([(body.end() - 1, 1), (close, -1)])
+    depth = peak = 0
+    for _, delta in sorted(boundaries):
+        depth += delta
+        peak = max(peak, depth)
+    return {"basis": "lexical-source-braced-loops", "lines": sum(bool(line.strip()) for line in code.splitlines()),
+            "branches": len(re.findall(r"\b(?:if|switch)\s*\(", code)),
+            "loops": loops, "loop_nesting": peak}
+
+
+def inspect(run, plan, snapshot, target, offset=0, known=None, *, anchor=None):
     snapshot = snapshot or "baseline"
     if not target:
         raise ValueError("source definition requires --target SYMBOL or target-NN")
     state = load(run / "experiment-state.json", {})
     workspace = workspace_for(run, state, snapshot)
-    rows = load(index_path(run, snapshot), {}).get("targets", [])
-    anchor = next((row for row in rows if row["id"] == target), {})
+    if anchor is None:
+        rows = load(index_path(run, snapshot), {}).get("targets", [])
+        anchor = next((row for row in rows if row["id"] == target), {})
+        named = [row for row in rows if row.get("symbol") == target and not row.get("dependency")]
+        if not anchor and len(named) == 1 and (named[0].get("source") or {}).get("path", "").endswith(".okl"):
+            anchor = named[0]
     symbol = anchor.get("symbol") or target.replace(" ", "")
     if not re.fullmatch(_QUALIFIED, symbol):
         raise ValueError("request one C/C++ function name, optionally qualified with ::")
@@ -81,7 +106,12 @@ def inspect(run, plan, snapshot, target, offset=0, known=None):
     matches = list(_definitions(preferred, symbol)) if (
         preferred.is_relative_to(workspace) and preferred.is_file()) else []
     match_line = source.get("match_line")
-    if len(matches) > 1 and match_line:
+    guard = None
+    generated = preferred.suffix == ".okl" and (anchor.get("hotspot") or "").startswith("_occa_")
+    if len(matches) > 1 and preferred.suffix == ".okl":
+        from source_jit import select
+        matches, guard = select(plan, run, workspace, snapshot, anchor.get("hotspot"), matches)
+    if len(matches) > 1 and not generated and match_line and anchor.get("id") == target:
         anchored = [item for item in matches if item[1].count("\n", 0, item[3]) < match_line
                     <= item[1].count("\n", 0, item[5]) + 1]
         if len(anchored) == 1:
@@ -93,16 +123,22 @@ def inspect(run, plan, snapshot, target, offset=0, known=None):
         profile = load(run / "profile.baseline.json", {}) or {"tool": {"name": "cupti-activity"}}
         matches = [item for path in matching_backend(files, profile) for item in _definitions(path, symbol)]
     result = {"snapshot": snapshot, "symbol": symbol, "basis": "lexical-workload-source"}
+    if guard:
+        result["jit_build"] = guard
     if len(matches) != 1:
         return result | {"status": "ambiguous" if matches else "definition-unresolved",
                          "locations": [{"file": str(path), "line": text.count("\n", 0, start) + 1}
                                        for path, text, _, start, _, _ in matches[:5]]}
-    path, text, code, start, opening, end = matches[0]
+    return definition_page(matches[0], result, offset, known)
+
+
+def definition_page(row, result, offset, known):
+    path, text, code, start, opening, end = row
     lines = text[start:end + 1].splitlines()
-    if offset >= len(lines):
+    if not 0 <= offset < len(lines):
         raise ValueError("source offset exceeds definition")
     content = hashlib.sha256(text[start:end + 1].encode()).hexdigest()[:16]
-    result.update(file=str(path), content_id=content)
+    result.update(file=str(path), content_id=content, structure=_structure(code[opening:end + 1]))
     if offset == 0 and known == content:
         return result | {"unchanged": True}
     count, _ = token_counter()
@@ -111,15 +147,22 @@ def inspect(run, plan, snapshot, target, offset=0, known=None):
         stop -= 1
     page_start = start + sum(len(line) + 1 for line in lines[:offset])
     page_end = page_start + sum(len(line) + 1 for line in lines[offset:stop])
-    calls = {}
-    for call in _CALL.finditer(code, max(page_start, opening + 1), min(page_end, end)):
-        name = "".join(call[1].split())
-        if name not in _CONTROL:
-            calls.setdefault(name, text.count("\n", 0, call.start()) + 1)
-            if len(calls) == 8:
-                break
+    calls = call_sites(text, code, max(page_start, opening + 1), min(page_end, end))
+    # Prefer direct calls when the page contains many receiver methods.
+    leading = sorted(calls.items(), key=lambda item: item[1][0])[:8]
     result.update(start_line=text.count("\n", 0, start) + offset + 1,
                   next_offset=stop if stop < len(lines) else None,
                   text="\n".join(lines[offset:stop]),
-                  calls=[{"symbol": name, "line": line} for name, line in calls.items()])
+                  calls=[{"symbol": name, "line": line} for name, (_, line) in leading])
     return result
+
+
+def call_sites(text, code, start, end):
+    """Return lexical call names, member-call status and first line in source order."""
+    calls = {}
+    for call in _CALL.finditer(code, start, end):
+        name = "".join(call[1].split())
+        if name not in _CONTROL:
+            prefix = code[max(0, call.start() - 24):call.start()].rstrip()
+            calls.setdefault(name, (prefix.endswith((".", "->")), text.count("\n", 0, call.start()) + 1))
+    return calls

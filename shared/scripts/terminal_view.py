@@ -6,6 +6,27 @@ from __future__ import annotations
 from experiment_support import nested
 
 
+def compact_response(plan, command, result):
+    """Trim duplicated CLI fields only. Saved records and earlier plans keep their schema."""
+    from edit_leverage import enabled
+    if command != "evaluate" or not enabled(plan):
+        return result
+    profiles = result.get("profiles") or []
+    if len(profiles) != 1 or not isinstance(profiles[0], dict):
+        return result
+    packet = profiles[0]
+    decision = packet.get("decision") or {}
+    repeated = result.get("candidate_result") or {}
+    if not repeated or not all(k in decision and decision[k] == v for k, v in repeated.items()):
+        return result
+    output = {k: v for k, v in result.items() if k != "candidate_result"}
+    if output.get("winner") == packet.get("id") and decision.get("retained"):
+        output.pop("winner")
+    if output.get("improvement") == decision.get("baseline_speedup"):
+        output.pop("improvement")
+    return output
+
+
 def _delta_summary(rows: list[dict] | None) -> dict | None:
     values = [item for item in (rows or []) if item.get("pct") is not None]
     values.sort(key=lambda item: abs(item.get("pct") or 0), reverse=True)

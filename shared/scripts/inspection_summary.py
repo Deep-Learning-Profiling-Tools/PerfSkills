@@ -7,6 +7,27 @@ from brief_facts import token_counter
 from experiment_support import load
 
 
+def harness(run, plan):
+    """One unprofiled reference, one contract. Full provenance stays in --group detail."""
+    from selection_objective import summary
+    from startup_provenance import visibility
+    state = load(run / "experiment-state.json", {})
+    timing = load(run / "baseline-timing.json", {})
+    sample = timing.get("sample") or {}
+    execution = plan.get("execution") or {}
+    settings = (plan.get("profiling") or {}).get("skill_runtime") or {}
+    return {"snapshot": "baseline", "selection_objective": summary(state),
+            "command": execution.get("command"), "build": execution.get("build"),
+            "metric": plan.get("metric"), "oracle": plan.get("oracle"),
+            "reported": load(run / "application-facts.json", {}).get("facts", []),
+            "baseline_metric": sample.get("metric"), "wall_s": sample.get("wall_s"),
+            "correct": (sample.get("oracle") or {}).get("passed"),
+            "qualification": (timing.get("qualification") or {}).get("status"),
+            "provider": load(run / "baseline-acquisition.json", {}).get("provider"),
+            "edit_policy": settings.get("edit_policy"), "ranking": settings.get("proposal_ranking"),
+            "gpu_visibility": visibility(run), "expand": "--group detail"}
+
+
 def patch_regions(run, cid, limit=4, *, literal=False):
     path = run / "candidates" / cid / "change.patch"
     if not path.is_file():
@@ -57,19 +78,34 @@ def benchmarks(run, state, limit, offset=0):
             "detail": "inspect --section benchmarks --candidate ID --group detail"}
 
 
-def failure(path, limit=3):
-    """Read bounded diagnostics from both build streams (Ninja links on stdout)."""
+def failure(path, limit=3, *, head=0):
+    """Read bounded diagnostics from the saved output streams."""
     path = Path(path)
-    error = re.compile(r"fatal error|error:|undefined reference|not declared|No such file|not found", re.I)
+    driver = re.compile(r"\b(?:CUDA|HIP)(?:\s+Error\s*\[|_ERROR_|Error[A-Z])", re.I)
+    error = re.compile(r"fatal error|error\s*:|undefined reference|not declared|No such file|not found|"
+                       r"could not start|is undefined|"
+                       r"segmentation fault|signal:\s+\S|illegal memory access", re.I)
     selected = []
     for log in (path, path.with_name(path.name.replace(".stderr.txt", ".stdout.txt"))):
         if not log.is_file():
             continue
         with log.open("rb") as stream:
-            stream.seek(max(0, log.stat().st_size - 16384))
-            for line in stream.read().decode(errors="replace").splitlines():
-                if error.search(line) and line.strip() not in selected:
+            prefix = stream.read(head)
+            stream.seek(max(len(prefix), log.stat().st_size - 16384))
+            output = prefix + b"\n" + stream.read(16384)
+            for line in output.decode(errors="replace").splitlines():
+                if (error.search(line) or driver.search(line)) and line.strip() not in selected:
                     selected.append(line.strip())
-    selected.sort(key=lambda line: "undefined reference" not in line)
+    selected.sort(key=lambda line: ("undefined reference" not in line, not driver.search(line)))
     selected = selected[:limit]
     return " | ".join(line[:350] for line in selected)
+
+
+def build_failure(run, candidate, path):
+    from source_inspect import missing_definition
+    detail = failure(path)
+    if header := missing_definition(Path(run), candidate, detail):
+        return f"{detail} | check {header}"
+    if missing := re.search(r"undefined reference to [^\w]?([\w.$@]+)", detail):
+        return f"{detail} | inspect --section harness --group link --candidate {candidate} --target {missing[1]}"
+    return detail

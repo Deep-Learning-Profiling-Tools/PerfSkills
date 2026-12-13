@@ -34,6 +34,22 @@ def agent_ncu(profile: dict | None) -> dict | None:
     return result
 
 
+def mapped_source(row):
+    """Return a location only for an instruction linked to a file and line."""
+    file, line, address = row.get("file"), row.get("line"), row.get("address")
+    if isinstance(file, str) and file.strip() and type(line) is int and line > 0 and address:
+        return {key: row[key] for key in ("file", "line", "address", "samples") if key in row}
+    return None
+
+
+def mark_source_answer(capsule, acquisition):
+    if (capsule.get("status") == "complete" and (acquisition or {}).get("provider") == "pw-nsight-compute"
+            and "gpu-source-line" in (acquisition.get("needs") or [])
+            and not mapped_source((capsule.get("ncu") or {}).get("source_location") or {})):
+        capsule.update(status="partial", reason="ncu-source-line-unresolved",
+                       unanswered=["NCU returned no sampled instruction mapped to a file and line."])
+
+
 def compact_ncu(profile: dict, trial_counts: dict[str, int] | None = None,
                 observed_speedup: float | None = None,
                 source_features: list[str] | None = None) -> dict | None:
@@ -49,7 +65,9 @@ def compact_ncu(profile: dict, trial_counts: dict[str, int] | None = None,
     occupancy = kernel.get("occupancy") or {}
     timing = ((diagnostics.get("collection") or {}).get("timing") or {})
     requested = ((diagnostics.get("collection") or {}).get("requested") or {})
-    source = ((diagnostics.get("source_hotspots") or [None])[0]) or {}
+    source_rows = diagnostics.get("source_hotspots") or []
+    source = source_rows[0] if source_rows else {}
+    location = next((mapped for row in source_rows if (mapped := mapped_source(row))), None)
     matching = next((item for item in (profile.get("hotspots") or [])
                      if item.get("name") == kernel.get("name")), None)
     if matching is None and len(profile.get("hotspots") or []) == 1:
@@ -111,6 +129,7 @@ def compact_ncu(profile: dict, trial_counts: dict[str, int] | None = None,
                             "dominant_not_issued_stall", "avg_threads_executed",
                             "divergent_branches", "l1_shared_conflicts",
                             "l2_excessive_sectors"]},
+        "source_location": location,
         "drilldowns": list((diagnostics.get("drilldowns") or {}).keys()),
     })
     capsule["advice"] = advise_kernel(capsule, hotspot_fraction, trial_counts,
