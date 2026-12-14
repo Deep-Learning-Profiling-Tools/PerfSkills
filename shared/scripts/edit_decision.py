@@ -43,16 +43,38 @@ def run_decision(plan, run, snapshot, encoded):
     if not stamp:
         raise ValueError("plan-edit requires a measured snapshot")
     context = scope_context(plan, run, state, snapshot)
+    options = _options(spec, "edits")
+    forecast_context = context
+    if any("measured_work" in edit for edit in options):
+        from action_value import _probabilities
+        from edit_leverage import threshold
+        from region_leverage import measured_targets
+        from screen_outcome import ratio
+        incumbent = (state.get("confirmed") or state.get("best") or {}).get("id") or "baseline"
+        parent_ratio, best_ratio = ratio(state, snapshot), ratio(state, incumbent)
+        if not parent_ratio or not best_ratio:
+            raise ValueError("measured_work requires a correct parent and measured incumbent")
+        row = ((state.get("candidates") or {}).get(snapshot) or {}).get("result") or {}
+        quality = row.get("ranking") or {}
+        if quality.get("status") in {"invalid", "unstable", "resolution-limited"}:
+            raise ValueError("measured_work requires a reliable parent screen")
+        if (plan.get("metric") or {}).get("direction", "lower") != "lower":
+            raise ValueError("measured_work requires a lower-is-better objective")
+        targets = {} if quality.get("diagnostic_disagreement") else measured_targets(plan, run, state, snapshot)
+        context["incumbent"] = {"id": incumbent, "parent_over_incumbent": max(1., parent_ratio, best_ratio) / parent_ratio,
+                                "practical_cut": threshold(plan)}
+        forecast_context = context | {"worlds": len(_probabilities(spec["prior"], [])), "work_targets": targets}
     if spec.get("source"):
         from source_definition import inspect
         source = inspect(run, plan, snapshot, spec["source"])
         context["source_shape"] = {"symbol": source.get("symbol"), "content_id": source.get("content_id"),
                                    **(source.get("structure") or {})}
+        forecast_context["source_shape"] = context["source_shape"]
     history = samples(run)
     intervals = client_intervals(run)
     edits, probes, missing, records = [], [], [], []
     for kind in ("edits", "probes"):
-        for trial in _options(spec, kind):
+        for trial in options if kind == "edits" else _options(spec, kind):
             action = trial.get("action") or ("edit" if kind == "edits" else None)
             if not isinstance(action, str) or not _NAME.fullmatch(action):
                 raise ValueError("supply an action key for each probe")
@@ -66,7 +88,7 @@ def run_decision(plan, run, snapshot, encoded):
             item = {"name": trial["name"], "cost": cost["reserve"]}
             record = item | {"kind": kind, "action": action, "forecast": cost}
             if kind == "edits":
-                gains, constraints = forecast(trial, context)
+                gains, constraints = forecast(trial, forecast_context)
                 edits.append(item | {"gain": gains})
                 records.append(record | constraints)
             else:

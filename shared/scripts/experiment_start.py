@@ -181,6 +181,8 @@ def initialized_response(plan: dict, state: dict, run_id: str, run_dir: Path) ->
         ranking = {"objective": {"scope": "application", "measurement": "unprofiled",
                                  "metric": metric.get("name"), "unit": metric.get("unit"),
                                  "direction": metric.get("direction"), "baseline": sample.get("metric")}}
+    if (metric or {}).get("phase_scope") == "objective" or (metric or {}).get("source") == "stdout":
+        from objective_source_work import startup_comparison as compare
     return {"status": "initialized", "run_id": run_id, **ranking,
             **startup(plan, run_dir, state),
             **({"gpu_visibility": binding} if (binding := visibility(run_dir)) else {}),

@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 from experiment_support import load
-from source_definition import _CALL, _CONTROL, _definitions, document
+from source_definition import _CALL, _CONTROL, _closing, _definitions, document
 from source_scan import SOURCE_SUFFIXES, matching_backend
 
 
@@ -55,7 +55,30 @@ def _definitions_for(names, docs):
     return {name: rows[0] for name, rows in matches.items() if len(rows) == 1}
 
 
-def _shared_call(workspace, bodies, docs):
+def _member_calls_in_loop(body):
+    """Find receiver calls with the same written argument, without alias analysis."""
+    member = re.compile(r"\b([A-Za-z_]\w*)\s*(?:->|\.)\s*([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*\)")
+    loops = re.finditer(r"\b(?:do\s*\{|(?:for|while)\s*\()", body)
+    for loop in loops:
+        opening = loop.end() - 1
+        if body[opening] == "(":
+            close = _closing(body, opening, "(", ")")
+            brace = re.match(r"\s*\{", body[close + 1:]) if close is not None else None
+            if not brace:
+                continue
+            opening = close + brace.end()
+        end = _closing(body, opening, "{", "}")
+        if end is None:
+            continue
+        first = {}
+        for receiver, name, arg in member.findall(body[opening + 1:end]):
+            previous = first.setdefault(arg, (receiver, name))
+            if previous[0] != receiver and previous[1] != name:
+                return {"argument": arg, "calls": [previous[1], name]}
+    return {}
+
+
+def _shared_call(workspace, bodies, docs, *, detail=False):
     parents = defaultdict(set)
     names = list(dict.fromkeys(n for body in bodies for n in calls(body)))[:24]
     for name, (_, _, code, _, opening, end) in _definitions_for(names, docs).items():
@@ -70,12 +93,14 @@ def _shared_call(workspace, bodies, docs):
             choices.append((len(parents[name]), loops, name, row))
     if choices:
         _, _, name, row = max(choices)
-        return {"callers": sorted(parents[name])[:3], "shared_loop": name,
-                "at": location(workspace, row)}
+        path = {"callers": sorted(parents[name])[:3], "shared_loop": name, "at": location(workspace, row)}
+        if detail and (flow := _member_calls_in_loop(row[2][row[4]:row[5]])):
+            path["same_argument"] = flow
+        return path
     return {}
 
 
-def _sites(phase, workspace, docs, exhaustive):
+def _sites(phase, workspace, docs, exhaustive, *, detail=False):
     marker = phase["marker"]
     opposite = {"START": "STOP", "BEGIN": "END"}.get(marker.split("_")[-1])
     end = marker.rsplit("_", 1)[0] + "_" + opposite if opposite else None
@@ -96,17 +121,17 @@ def _sites(phase, workspace, docs, exhaustive):
         return {}
     result = {"sites": sites[:2]}
     if bodies and exhaustive:
-        result.update(_shared_call(workspace, bodies, docs))
+        result.update(_shared_call(workspace, bodies, docs, detail=detail))
     return result
 
 
-def source_paths(run, workspace, profile, phases, names, focus=None, settings=None):
+def source_paths(run, workspace, profile, phases, names, focus=None, settings=None, *, phase_detail=False):
     phases = [p for p in phases if p.get("marker") and len(p["phase"]) <= 96][:2]
     if not phases and not names and not focus:
         return {}, []
     docs, exhaustive = _files(run, workspace, profile, phases)
     paths = {phase["phase"]: sites for phase in phases
-             if (sites := _sites(phase, workspace, docs, exhaustive))}
+             if (sites := _sites(phase, workspace, docs, exhaustive, detail=phase_detail))}
     symbols = list(dict.fromkeys(([focus] if focus else []) + names))
     definitions = _definitions_for(symbols, docs) if exhaustive else {}
     from source_work import direct_field_reads, reduction_advice, repeated_reduction
