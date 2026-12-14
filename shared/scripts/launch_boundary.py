@@ -5,7 +5,7 @@ import re
 
 from edit_direction import activity_profiles
 from kernel_identity import simple_base
-from source_definition import _closing, workspace_for
+from source_definition import _closing, document, workspace_for
 from source_phase_links import _files
 
 
@@ -13,7 +13,7 @@ _WAIT = re.compile(r"\b((?:cuda|hip|gpu)(?:Device|Stream)Synchronize)\s*\(")
 _LOOP = re.compile(r"\b(?:for|while)\s*\(")
 
 
-def _same_loop(code, launch, wait):
+def _enclosing_loop(code, launch, wait):
     for loop in reversed(list(_LOOP.finditer(code, 0, launch))):
         end = _closing(code, loop.end() - 1, "(", ")")
         if end is None:
@@ -22,8 +22,8 @@ def _same_loop(code, launch, wait):
         if body:
             close = _closing(code, end + body.end(), "{", "}")
             if close is not None and close > wait:
-                return True
-    return False
+                return loop.start(), close
+    return None
 
 
 def _sites(docs, marker, label, symbol):
@@ -45,13 +45,29 @@ def _sites(docs, marker, label, symbol):
                 continue
             launch = launches[0]
             wait = _WAIT.search(code, launch.end(), after.start())
-            if not wait or not _same_loop(code, launch.start(), wait.start()):
+            loop = _enclosing_loop(code, launch.start(), wait.start()) if wait else None
+            if not loop:
                 continue
             if result:
                 return {}
-            result = {"path": path, "launch_line": code.count("\n", 0, launch.start()) + 1,
+            result = {"path": path, "loop_source": code[loop[0]:loop[1] + 1],
+                      "loop_line": code.count("\n", 0, loop[0]) + 1,
+                      "launch_line": code.count("\n", 0, launch.start()) + 1,
                       "wait_line": code.count("\n", 0, wait.start()) + 1, "wait": wait[1]}
     return result
+
+
+def unchanged_host_loop(current, previous, phase, symbol):
+    """Re-anchor a historical launch only when the timer-delimited loop agrees."""
+    def sites(path):
+        if path.stat().st_size > 2 ** 20:
+            return {}
+        return _sites({path: document(path)}, phase["marker"], phase.get("timer") or phase["phase"], symbol)
+
+    before, after = sites(previous), sites(current)
+    if not before or not after or before["loop_source"] != after["loop_source"]:
+        return {}
+    return {k: after[k] for k in ("loop_line", "launch_line", "wait_line", "wait")}
 
 
 def find(plan, run, state, snapshot, phase):
@@ -70,6 +86,7 @@ def find(plan, run, state, snapshot, phase):
             docs, _ = _files(run, workspace, profile, [phase])
             if sites := _sites(docs, phase["marker"], phase.get("timer") or phase["phase"], symbol):
                 path = sites.pop("path")
+                sites.pop("loop_source")
                 return {"kernel": symbol, "calls": calls, "kernel_sum_s": round(seconds, 6),
                         "file": str(path.relative_to(workspace)), **sites,
                         "activity_scope": (profile.get("scope") or {}).get("policy"),

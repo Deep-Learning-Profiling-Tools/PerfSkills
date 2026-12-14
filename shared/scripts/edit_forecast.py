@@ -99,7 +99,19 @@ def forecast(edit, context):
     bound = context["phase_fractions"].get(phase, 1.)
     if ceiling is not None:
         bound = min(bound, 1 - 1 / ceiling)
-    if "phase_speedups" in edit:
+    work_basis = {}
+    if "measured_work" in edit:
+        if {"gain", "phase_speedups", "work_ratios"} & edit.keys() or edit.get("fixed_work"):
+            raise ValueError("measured_work replaces other gain estimates and models changed work")
+        from measured_work import estimate
+        estimate_spec = edit["measured_work"]
+        remaining = estimate_spec.get("remaining_work") if isinstance(estimate_spec, dict) else None
+        worlds = context.get("worlds", len(remaining) if isinstance(remaining, list) else 0)
+        if not 1 <= worlds <= 8:
+            raise ValueError("measured_work requires 1–8 decision worlds")
+        gains, work_basis = estimate(estimate_spec, context, phase, worlds)
+        bound = min(bound, work_basis["share"])
+    elif "phase_speedups" in edit:
         if phase is None or "gain" in edit or not isinstance(edit["phase_speedups"], list):
             raise ValueError("phase_speedups needs a measured phase and replaces gain")
         speedups = [number(value, "phase speedup") for value in edit["phase_speedups"]]
@@ -124,8 +136,12 @@ def forecast(edit, context):
     validity = edit.get("p_valid", [1.] * len(gains))
     if len(validity) != len(gains):
         raise ValueError("p_valid requires one probability per world")
-    gains = [min(g, cap) * number(p, "p_valid", 1)
-             for g, cap, p in zip(gains, per_world, validity, strict=True)]
+    cuts = [min(g, cap) for g, cap in zip(gains, per_world, strict=True)]
+    incumbent = context.get("incumbent")
+    if incumbent:
+        relative, hurdle = incumbent["parent_over_incumbent"], incumbent["practical_cut"]
+        cuts = [max(0., 1. - relative * (1. - cut) - hurdle) for cut in cuts]
+    gains = [cut * number(p, "p_valid", 1) for cut, p in zip(cuts, validity, strict=True)]
     checks = list(OBLIGATIONS[tier])
     shape = context.get("source_shape") or {}
     if shape.get("branches") and tier != "local":
@@ -134,4 +150,5 @@ def forecast(edit, context):
         checks.append("loop-carried-dependences")
     return gains, {"tier": tier, "phase": phase, "max_fraction_saved_under_model": bound,
                    "validation_review": checks,
+                   **({"measured_work": work_basis} if work_basis else {}),
                    **({"resource_caps_by_world": per_world} if estimates else {})}

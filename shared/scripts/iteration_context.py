@@ -100,8 +100,14 @@ def complete(plan, run, state, cid, view, source_path, targets, *, timeline=None
             decision["phase_change"] = phase_change
     from retained_work import outside_choice
     choice = outside_choice(plan, run, state, cid, decision, hint)
+    from structural_followup import compare as compare_structure
+    alternate, structural = compare_structure(plan, run, state, cid, decision, hint, choice)
+    if structural:
+        choice, hint = alternate, structural
     if choice:
         decision["scope_choice"] = choice
+        if choice.get("shared_loop") and not structural:
+            hint = {}
     if not choice and (not hint or runtime.get("edit_policy") != LINEAGE_POLICY):
         from edit_direction import next_comparison
         if comparison := next_comparison(plan, run, state, cid, decision, phases):

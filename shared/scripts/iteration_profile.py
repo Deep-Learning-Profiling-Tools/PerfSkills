@@ -22,7 +22,7 @@ from adaptive_policy import enabled, model_context
 from acquisition_limits import bounded, limited, remaining
 from bounded_process import run as run_process
 from profile_dispatch import dispatch
-
+from timeline_stdout import diagnostic_metric
 
 @bounded
 def run_iteration_profile(plan: dict, run: Path, candidate_id: str, row: dict,
@@ -192,6 +192,7 @@ def run_iteration_profile(plan: dict, run: Path, candidate_id: str, row: dict,
         details = load(profile_dir / "roi-metrics.json", {})
         capsule["observed_capabilities"] = timeline_observations(variant, details)
         capsule["timeline"] = timeline_context(details, capsule["observed_capabilities"])
+        capsule.update(diagnostic_metric(plan, profile_raw) if phase == "screen" and receipt else {})
     write(cache_path, {"protocol": "profileweaver.iteration-profile-cache/v1",
                        "signature": signature, "capsule": capsule,
                        "artifacts": {"profile": sha256(profile_path), "diff": sha256(diff_path),

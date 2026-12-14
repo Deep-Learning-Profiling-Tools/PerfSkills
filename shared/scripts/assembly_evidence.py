@@ -180,6 +180,13 @@ def inspect(plan, run, snapshot, target, arch=None, against=None, claim=None, of
             result["audit_id"] = audit_id
             if not limit:
                 result.pop("top_opcodes")
+        if os.environ.get("PROFILEWEAVER_SHADOW_DISCOVERY") == "1" and not claim and not limit:
+            from launch_discovery import record_discovery
+            try:
+                record_discovery(run, state, result)
+            except (OSError, ValueError):
+                # Sidecar output is independent of the requested assembly comparison.
+                pass
     return result
 
 
